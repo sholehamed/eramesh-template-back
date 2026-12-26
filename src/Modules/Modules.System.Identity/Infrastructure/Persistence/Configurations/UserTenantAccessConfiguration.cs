@@ -10,7 +10,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Configurations
         {
             builder.ToTable("UserTenantAccess",x=>x.HasCheckConstraint(
                 "CK_UserTenantAccess_ReadWrite",
-                "[CanRead] = 1 OR [CanWrite] = 1"));
+                IdentityRelationalSql.For(builder, "[CanRead] = 1 OR [CanWrite] = 1")));
             builder.Property(x => x.CanRead)
                 .IsRequired();
 

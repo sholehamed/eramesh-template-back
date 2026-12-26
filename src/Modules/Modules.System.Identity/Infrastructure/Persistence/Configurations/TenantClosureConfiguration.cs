@@ -8,7 +8,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Configurations
     {
         public override void Configure(EntityTypeBuilder<TenantClosure> builder)
         {
-            builder.ToTable("TenantClosures", x => x.HasCheckConstraint("CK_TenantClosures_Depth", "[Depth] >= 0"));
+            builder.ToTable("TenantClosures", x => x.HasCheckConstraint("CK_TenantClosures_Depth", IdentityRelationalSql.For(builder, "[Depth] >= 0")));
 
             builder.HasKey(x => new { x.AncestorTenantId, x.DescendantTenantId });
 

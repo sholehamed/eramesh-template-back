@@ -10,7 +10,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Configurations
         {
             builder.HasIndex(x => new { x.TenantId, x.NormalizedUserName }).IsUnique();
             builder.HasIndex(x => new { x.TenantId, x.NormalizedEmail }).IsUnique()
-                .HasFilter("[TenantId] IS NOT NULL AND [NormalizedEmail] IS NOT NULL");
+                .HasFilter(IdentityRelationalSql.For(builder, "[TenantId] IS NOT NULL AND [NormalizedEmail] IS NOT NULL"));
 
             builder.Property(x => x.UserName).HasMaxLength(100).IsRequired();
             builder.Property(x => x.NormalizedUserName).HasMaxLength(100).IsRequired();

@@ -9,6 +9,9 @@ using Modules.System.FileStorage.Domain.Common;
 using Modules.System.FileStorage.Domain.Entities;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Migrations.PostgreSql;
+using Modules.System.Identity.Domain.Entities;
+using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Migrations.PostgreSql;
 
 namespace Foundation.Database.Tests;
 
@@ -71,8 +74,11 @@ public sealed class ProviderContractTests
         await using var db = new AppDbContext(options.Options);
         try
         {
-            // Validate the same real module model before committing a provider migration.
-            Assert.True(await db.Database.EnsureCreatedAsync());
+            // Apply the committed provider-specific migrations, never EnsureCreated for the module.
+            await db.Database.MigrateAsync();
+            await db.Database.MigrateAsync();
+            Assert.NotEmpty(await db.Database.GetAppliedMigrationsAsync());
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
             var id = Guid.NewGuid();
             var bytes = new byte[] { 0, 1, 200, 255 };
             var media = Media.Create(id, "fixture.bin", "application/octet-stream", bytes.Length, MediaType.File);
@@ -92,6 +98,51 @@ public sealed class ProviderContractTests
             Assert.False(original.SequenceEqual(media.RowVersion));
             stale.MarkFailed("stale");
             await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => rival.SaveChangesAsync());
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Identity_model_preserves_filtered_unique_main_branch_and_tenant_read_scope()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var tenantContext = new TenantContext();
+        await using var db = new IdentityDbContext(options.Options, tenantContext);
+
+        try
+        {
+            // Candidate relational model only, not the migration-only SQL objects.
+            Assert.True(await db.Database.EnsureCreatedAsync());
+            var first = new Tenant { Name = "First", Slug = "first", CreatedAt = DateTime.UtcNow };
+            var second = new Tenant { Name = "Second", Slug = "second", CreatedAt = DateTime.UtcNow };
+            db.Tenants.AddRange(first, second);
+            await db.SaveChangesAsync();
+
+            Branch BranchFor(Guid tenant, string name, bool main) => new()
+            {
+                TenantId = tenant, Name = name, City = "Test", Address = "Test",
+                IsMain = main, CreatedAt = DateTime.UtcNow
+            };
+
+            db.Branches.AddRange(BranchFor(first.Id, "Main", true), BranchFor(first.Id, "Other 1", false),
+                BranchFor(first.Id, "Other 2", false), BranchFor(second.Id, "Main", true));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            tenantContext.InitializeTenant(Guid.NewGuid(), first.Id, [first.Id], [first.Id], first.Id);
+            Assert.Equal(3, await db.Branches.CountAsync());
+            Assert.All(await db.Branches.AsNoTracking().ToListAsync(), branch => Assert.Equal(first.Id, branch.TenantId));
+
+            db.Branches.Add(BranchFor(first.Id, "Duplicate Main", true));
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            db.ChangeTracker.Clear();
+            Assert.Equal(3, await db.Branches.CountAsync());
         }
         finally
         {

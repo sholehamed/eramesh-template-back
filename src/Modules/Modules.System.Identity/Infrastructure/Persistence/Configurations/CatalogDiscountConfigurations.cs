@@ -14,14 +14,14 @@ internal sealed class CatalogDiscountCouponConfiguration
         b.ToTable("CatalogDiscountCoupons", t =>
         {
             t.HasCheckConstraint("CK_CatalogDiscountCoupons_Kind",
-                "[Kind] IN ('Percentage','FixedIRR')");
+                IdentityRelationalSql.For(b, "[Kind] IN ('Percentage','FixedIRR')"));
             t.HasCheckConstraint("CK_CatalogDiscountCoupons_Value",
-                "[Value] > 0 AND ([Kind] <> 'Percentage' OR [Value] <= 100)");
+                IdentityRelationalSql.For(b, "[Value] > 0 AND ([Kind] <> 'Percentage' OR [Value] <= 100)"));
             t.HasCheckConstraint("CK_CatalogDiscountCoupons_Dates",
-                "[EndsAtUtc] > [StartsAtUtc]");
+                IdentityRelationalSql.For(b, "[EndsAtUtc] > [StartsAtUtc]"));
             t.HasCheckConstraint("CK_CatalogDiscountCoupons_Uses",
-                "[MaxUses] > 0 AND [MaxUsesPerTenant] > 0 AND [MaxUsesPerTenant] <= [MaxUses]");
-            t.HasCheckConstraint("CK_CatalogDiscountCoupons_Currency", "[Currency] = 'IRR'");
+                IdentityRelationalSql.For(b, "[MaxUses] > 0 AND [MaxUsesPerTenant] > 0 AND [MaxUsesPerTenant] <= [MaxUses]"));
+            t.HasCheckConstraint("CK_CatalogDiscountCoupons_Currency", IdentityRelationalSql.For(b, "[Currency] = 'IRR'"));
         });
         b.Property(x => x.CodeHash).HasMaxLength(64).IsRequired();
         b.Property(x => x.Title).HasMaxLength(120).IsRequired();
@@ -43,7 +43,7 @@ internal sealed class CatalogCouponRedemptionConfiguration
         base.Configure(b);
         b.ToTable("CatalogCouponRedemptions", t =>
             t.HasCheckConstraint("CK_CatalogCouponRedemptions_Discount",
-                "[DiscountAmount] > 0"));
+                IdentityRelationalSql.For(b, "[DiscountAmount] > 0")));
         b.Property(x => x.DiscountAmount).HasPrecision(19, 2);
         b.HasIndex(x => x.OrderId).IsUnique();
         b.HasIndex(x => new { x.CouponId, x.TenantId, x.RedeemedAtUtc });
