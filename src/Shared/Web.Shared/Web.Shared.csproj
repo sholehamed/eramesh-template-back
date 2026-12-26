@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+	<ItemGroup>
+	  <PackageReference Include="Ardalis.GuardClauses" />
+	  <PackageReference Include="FluentValidation.AspNetCore" />
+	</ItemGroup>
+	<ItemGroup>
+	  <ProjectReference Include="..\Application.Shared\Application.Shared.csproj" />
+	  <ProjectReference Include="..\Infrastructure.Shared\Infrastructure.Shared.csproj" />
+	</ItemGroup>
+	
+
+</Project>

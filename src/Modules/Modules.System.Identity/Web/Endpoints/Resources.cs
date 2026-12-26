@@ -1,0 +1,67 @@
+using Modules.System.Identity.Web.Util;
+﻿using Modules.System.Identity.Application.Features.Resources.Commands;
+using Modules.System.Identity.Application.Features.Resources.Queries;
+using Application.Shared.Abstractions.Messaging;
+using Application.Shared.Models;
+
+namespace Modules.System.Identity.Web.Endpoints
+{
+    public class Resources: EndpointGroupBase
+    {
+        public override void Map(WebApplication app)
+        {
+            app.MapGroup(this).RequireAuthorization("SystemAdministrator")
+
+                .MapPost(ResourcePagedList, "pagedList", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.PAGED", "resources", "RESOURCES.READ", "ResourcePagedList"))
+                .MapGet(ResourceGetById, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.DETAIL", "resources", "RESOURCES.READ", "ResourceGetById"))
+                .MapGet(ResourceLookup, "lookup", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.LOOKUP", "resources", "RESOURCES.READ", "ResourceLookup"))
+                .MapGet(ResourceResourcesLookup, "{resourceId}/resources", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.CHILDREN-LOOKUP", "resources", "RESOURCES.READ", "ResourceResourcesLookup"))
+                .MapPost(ResourceCreate, configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.CREATE", "resources", "RESOURCES.CREATE", "ResourceCreate"))
+                .MapPut(ResourceUpdate, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.UPDATE", "resources", "RESOURCES.UPDATE", "ResourceUpdate"))
+                .MapDelete(ResourceDelete, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.DELETE", "resources", "RESOURCES.DELETE", "ResourceDelete"))
+                .MapPatch(ResourceChangeState, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.RESOURCES.CHANGE-STATE", "resources", "RESOURCES.CHANGE-STATE", "ResourceChangeState"))
+            ;
+        }
+        public async Task ResourceChangeState(IDispatcher sender, Guid id)
+        {
+            await sender.Send(new ResourceChangeStateCommand(id));
+        }
+
+        public async Task ResourceDelete(IDispatcher sender, Guid id)
+        {
+            await sender.Send(new ResourceDeleteCommand(id));
+        }
+        public async Task<Results<Ok<List<LookupDto>>, BadRequest>> ResourceLookup(IDispatcher sender, string? text, CancellationToken cancellationToken = default)
+        {
+            var res = await sender.Query(new ResourceLookupQuery(text), cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        public async Task<Results<Ok<List<GroupedLookupDto>>, BadRequest>> ResourceResourcesLookup(IDispatcher sender,Guid resourceId, string? text, CancellationToken cancellationToken = default)
+        {
+            var res = await sender.Query(new ResourceGetApiUiResourcesLookupQuery(resourceId,text), cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        public async Task<Results<Ok<PagedList<ResourcePagedListDto>>, BadRequest>> ResourcePagedList(IDispatcher sender, ResourcePagedListQuery parameter, CancellationToken cancellationToken = default)
+        {
+            var res = await sender.Query(parameter, cancellationToken);
+            return TypedResults.Ok(res);
+        }
+
+        public async Task<Results<Ok<ResourceGetByIdDto>, NotFound>> ResourceGetById([FromServices] IDispatcher sender, Guid id, CancellationToken cancellationToken = default)
+        {
+            var res = await sender.Query(new ResourceGetByIdQuery(id), cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        public async Task<Results<Created<Guid>, BadRequest>> ResourceCreate(IDispatcher sender, ResourceCreateCommand parameter, CancellationToken cancellationToken = default)
+        {
+            var res = await sender.Send(parameter, cancellationToken);
+            return TypedResults.Created(res.ToString(), res);
+        }
+        public async Task<NoContent> ResourceUpdate([FromServices] IDispatcher sender, [FromRoute] Guid id, ResourceUpdateCommand parameter, CancellationToken cancellationToken = default)
+        {
+            parameter.Id = id;
+            await sender.Send(parameter, cancellationToken);
+            return TypedResults.NoContent();
+        }
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "EraMesh",
+  "identity": "EraMesh.Templates.Solution",
+  "name": "EraMesh Solution",
+  "shortName": "eramesh-sln",
+  "sourceName": "EraMesh",
+  "preferNameDirectory": true,
+  "classifications": [
+    "Solution"
+  ],
+  "tags": {
+    "type": "solution"
+  }
+}

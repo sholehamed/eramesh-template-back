@@ -1,0 +1,6 @@
+<Project>
+    <ItemGroup>
+        <PackageReference Update="AutoMapper"
+                          NoWarn="NU1903" />
+    </ItemGroup>
+</Project>

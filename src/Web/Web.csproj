@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <UserSecretsId>419b4aad-1120-467c-8845-dcb3ddfd4708</UserSecretsId>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\modules\Modules.System.Bff\Modules.System.Bff.csproj" />
+    <ProjectReference Include="..\modules\Modules.System.FileStorage\Modules.System.FileStorage.csproj" />
+    <ProjectReference Include="..\modules\Modules.System.Identity\Modules.System.Identity.csproj" />
+    <ProjectReference Include="..\modules\Modules.System.Observability\Modules.System.Observability.csproj" />
+    <ProjectReference Include="..\modules\Modules.System.Scalar.ClientGeneration\Modules.System.Scalar.ClientGeneration.csproj" />
+  </ItemGroup>
+
+</Project>
