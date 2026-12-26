@@ -1,0 +1,52 @@
+name: Template generation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  back-template-generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [AtlasDemo, NorthwindDemo]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install template and generate isolated solution
+        shell: bash
+        env:
+          SOLUTION_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p src/Web/obj
+          touch src/Web/obj/template-exclusion-marker.txt src/Web/.env.template-probe
+          dotnet new install "$GITHUB_WORKSPACE"
+          output="$RUNNER_TEMP/$SOLUTION_NAME"
+          dotnet new eramesh-sln --name "$SOLUTION_NAME" --output "$output"
+          test -f "$output/$SOLUTION_NAME.slnx"
+          test ! -e "$output/EraMesh.slnx"
+          test ! -e "$output/.git"
+          test ! -e "$output/.template.config"
+          test ! -e "$output/.github/workflows/template-generation.yml"
+          test ! -e "$output/src/Web/obj/template-exclusion-marker.txt"
+          test ! -e "$output/src/Web/.env.template-probe"
+          test -f "$output/AGENTS.md"
+          test -f "$output/Directory.Packages.props"
+          test -f "$output/tests/Shinera.Identity.Tests/Shinera.Identity.Tests.csproj"
+          grep -F "$SOLUTION_NAME.slnx" "$output/.github/workflows/backend-ci.yml"
+          diff -qr --exclude=obj --exclude=.env.template-probe "$GITHUB_WORKSPACE/src" "$output/src"
+          cd "$output"
+          dotnet restore "$SOLUTION_NAME.slnx"
+          dotnet build "$SOLUTION_NAME.slnx" --no-restore -c Release
+          dotnet test tests/Foundation.Bff.Tests/Foundation.Bff.Tests.csproj -c Release --no-build
+          dotnet test tests/Shinera.Identity.Tests/Shinera.Identity.Tests.csproj -c Release --no-build
