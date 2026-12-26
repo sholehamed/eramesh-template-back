@@ -58,8 +58,14 @@ public sealed class DatabaseConfigurationTests
         settings.ConfigureContext(options, "Probe", typeof(ProbeContext));
         using var db = new ProbeContext(options.Options);
         Assert.Equal("Microsoft.EntityFrameworkCore.SqlServer", db.Database.ProviderName);
-        Assert.Equal(connection.ConnectionString, db.Database.GetConnectionString());
         var parsed = new SqlConnectionStringBuilder(connection.ConnectionString);
+        var ef = new SqlConnectionStringBuilder(db.Database.GetConnectionString());
+        // EF Core adds its own Application Name for diagnostics. Compare every
+        // other parsed setting, including credentials and transport security,
+        // rather than requiring identical raw connection strings.
+        parsed.Remove("Application Name");
+        ef.Remove("Application Name");
+        Assert.True(parsed.EquivalentTo(ef), "EF and raw SQL connection settings differ.");
         Assert.Equal("sample", parsed.DataSource);
         Assert.Equal("product", parsed.InitialCatalog);
         Assert.False(parsed.TrustServerCertificate);
