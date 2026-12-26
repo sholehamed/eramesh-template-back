@@ -5,6 +5,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
+using Modules.System.FileStorage.Domain.Common;
+using Modules.System.FileStorage.Domain.Entities;
+using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
+using Modules.System.FileStorage.Migrations.PostgreSql;
 
 namespace Foundation.Database.Tests;
 
@@ -14,37 +18,7 @@ public sealed class ProviderContractTests
     [Fact]
     public async Task Shared_EF_and_Dapper_preserve_query_unique_and_rollback_behavior()
     {
-        var provider = Environment.GetEnvironmentVariable("ERAMESH_PROVIDER_TEST_PROVIDER");
-        var raw = Environment.GetEnvironmentVariable("ERAMESH_PROVIDER_TEST_CONNECTION");
-        if (string.IsNullOrWhiteSpace(raw) || provider is not ("SqlServer" or "PostgreSql"))
-            throw new InvalidOperationException("Set the disposable provider test connection and provider.");
-
-        var catalog = "eramesh_provider_" + Guid.NewGuid().ToString("N");
-        string connectionString;
-        if (provider == "SqlServer")
-        {
-            var sql = new SqlConnectionStringBuilder(raw);
-            if (sql.DataSource is not ("127.0.0.1,1433" or "localhost,1433") ||
-                !sql.InitialCatalog.Equals("master", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("SQL Server probe requires disposable loopback master.");
-            sql.InitialCatalog = catalog;
-            connectionString = sql.ConnectionString;
-        }
-        else
-        {
-            var pg = new NpgsqlConnectionStringBuilder(raw);
-            if (pg.Host is not ("127.0.0.1" or "localhost") || pg.Port != 5432 || pg.Database != "postgres")
-                throw new InvalidOperationException("PostgreSQL probe requires disposable loopback postgres.");
-            pg.Database = catalog;
-            connectionString = pg.ConnectionString;
-        }
-
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Database:Provider"] = provider,
-            ["ConnectionStrings:Application"] = connectionString
-        }).Build();
-        var database = DatabaseConfiguration.Read(config);
+        var database = CreateDisposableDatabase();
         var options = new DbContextOptionsBuilder<ProbeContext>();
         database.ConfigureContext(options, "ProviderProbe", typeof(ProbeContext), typeof(ProbeContext).Assembly.FullName);
         await using var db = new ProbeContext(options.Options);
@@ -85,6 +59,80 @@ public sealed class ProviderContractTests
             db.ChangeTracker.Clear();
             await db.Database.EnsureDeletedAsync();
         }
+    }
+
+    [Fact]
+    public async Task FileStorage_preserves_binary_data_and_rejects_stale_concurrency_token()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        database.ConfigureContext(options, "mediastorage", typeof(AppDbContext), typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+
+        await using var db = new AppDbContext(options.Options);
+        try
+        {
+            // Validate the same real module model before committing a provider migration.
+            Assert.True(await db.Database.EnsureCreatedAsync());
+            var id = Guid.NewGuid();
+            var bytes = new byte[] { 0, 1, 200, 255 };
+            var media = Media.Create(id, "fixture.bin", "application/octet-stream", bytes.Length, MediaType.File);
+            media.AddBinary(MediaBinary.Create(Guid.NewGuid(), id, MediaVariantType.Original,
+                "fixture.bin", "application/octet-stream", ".bin", bytes));
+            db.Media.Add(media);
+            await db.SaveChangesAsync();
+            Assert.Equal(8, media.RowVersion.Length);
+            var original = media.RowVersion.ToArray();
+            Assert.Equal(bytes, await db.MediaBinaries.AsNoTracking().Where(x => x.MediaId == id)
+                .Select(x => x.Data).SingleAsync());
+
+            await using var rival = new AppDbContext(options.Options);
+            var stale = await rival.Media.SingleAsync(x => x.Id == id);
+            media.MarkProcessing();
+            await db.SaveChangesAsync();
+            Assert.False(original.SequenceEqual(media.RowVersion));
+            stale.MarkFailed("stale");
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => rival.SaveChangesAsync());
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private static DatabaseConfiguration CreateDisposableDatabase()
+    {
+        var provider = Environment.GetEnvironmentVariable("ERAMESH_PROVIDER_TEST_PROVIDER");
+        var raw = Environment.GetEnvironmentVariable("ERAMESH_PROVIDER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(raw) || provider is not ("SqlServer" or "PostgreSql"))
+            throw new InvalidOperationException("Set the disposable provider test connection and provider.");
+
+        var catalog = "eramesh_provider_" + Guid.NewGuid().ToString("N");
+        string connectionString;
+        if (provider == "SqlServer")
+        {
+            var sql = new SqlConnectionStringBuilder(raw);
+            if (sql.DataSource is not ("127.0.0.1,1433" or "localhost,1433") ||
+                !sql.InitialCatalog.Equals("master", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("SQL Server probe requires disposable loopback master.");
+            sql.InitialCatalog = catalog;
+            connectionString = sql.ConnectionString;
+        }
+        else
+        {
+            var pg = new NpgsqlConnectionStringBuilder(raw);
+            if (pg.Host is not ("127.0.0.1" or "localhost") || pg.Port != 5432 || pg.Database != "postgres")
+                throw new InvalidOperationException("PostgreSQL probe requires disposable loopback postgres.");
+            pg.Database = catalog;
+            connectionString = pg.ConnectionString;
+        }
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Database:Provider"] = provider,
+            ["ConnectionStrings:Application"] = connectionString
+        }).Build();
+        return DatabaseConfiguration.Read(config);
     }
 
     private sealed class ProbeRow
