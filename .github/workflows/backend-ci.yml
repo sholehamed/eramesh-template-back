@@ -110,6 +110,34 @@ jobs:
           global-json-file: global.json
       - name: Shared relational provider contract (PostgreSQL)
         run: dotnet test tests/Foundation.Database.Tests/Foundation.Database.Tests.csproj -c Release --logger "trx;LogFileName=provider-postgresql-results.trx"
+      - name: Scaffold and apply FileStorage PostgreSQL migration candidate
+        shell: bash
+        env:
+          Database__Provider: PostgreSql
+          ConnectionStrings__Application: "Host=127.0.0.1;Port=5432;Database=eramesh_filestorage_ci;Username=provider_ci;Password=CiOnly_EraMesh_Postgres_1!;Timeout=5"
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path "$RUNNER_TEMP/ef-tools" dotnet-ef --version 11.0.1
+          ef="$RUNNER_TEMP/ef-tools/dotnet-ef"
+          project="src/Modules/Modules.System.FileStorage.Migrations.PostgreSql/Modules.System.FileStorage.Migrations.PostgreSql.csproj"
+          "$ef" migrations add InitialFileStorage --project "$project" --startup-project "$project" --context AppDbContext --output-dir Migrations
+          "$ef" database update --project "$project" --startup-project "$project" --context AppDbContext
+          "$ef" database update --project "$project" --startup-project "$project" --context AppDbContext
+          "$ef" migrations has-pending-model-changes --project "$project" --startup-project "$project" --context AppDbContext
+          # Only generated schema source, never connection settings.
+          for file in "$(dirname "$project")"/Migrations/*.cs; do
+            echo "BEGIN MIGRATION CANDIDATE $file"
+            cat "$file"
+            echo "END MIGRATION CANDIDATE $file"
+          done
+      - name: Upload generated FileStorage migration candidate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: filestorage-postgresql-migration-candidate
+          path: src/Modules/Modules.System.FileStorage.Migrations.PostgreSql/Migrations/*.cs
+          if-no-files-found: warn
       - name: Publish PostgreSQL test evidence
         if: always()
         uses: actions/upload-artifact@v4
