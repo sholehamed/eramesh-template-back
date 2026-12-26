@@ -19,8 +19,8 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\modules\Modules.System.Bff\Modules.System.Bff.csproj" />
-    <ProjectReference Include="..\..\src\modules\Modules.System.Identity\Modules.System.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Modules.System.Bff\Modules.System.Bff.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Modules.System.Identity\Modules.System.Identity.csproj" />
     <ProjectReference Include="..\..\src\Web\Web.csproj" />
   </ItemGroup>
   

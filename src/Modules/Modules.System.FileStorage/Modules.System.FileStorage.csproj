@@ -16,7 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\shared\Web.Shared\Web.Shared.csproj" />
+    <ProjectReference Include="..\..\Shared\Web.Shared\Web.Shared.csproj" />
   </ItemGroup>
 
 </Project>

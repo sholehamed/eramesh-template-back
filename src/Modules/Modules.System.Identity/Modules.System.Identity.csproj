@@ -12,7 +12,7 @@
   
 
   <ItemGroup>
-    <ProjectReference Include="..\..\shared\Web.Shared\Web.Shared.csproj" />
+    <ProjectReference Include="..\..\Shared\Web.Shared\Web.Shared.csproj" />
     <ProjectReference Include="..\Modules.System.Observability\Modules.System.Observability.csproj" />
   </ItemGroup>
 

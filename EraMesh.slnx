@@ -11,22 +11,23 @@
   <Project Path="src/Migrator/Migrator.csproj" Id="f54847b0-6aac-4bc6-ba06-8d822e4e50d2" />
   <Project Path="src/Web/Web.csproj" Id="837113ba-9e2c-44fa-9fe7-4f4167f409ef" />
  </Folder>
- <Folder Name="/src/modules/">
-  <Project Path="src/modules/Modules.System.Bff/Modules.System.Bff.csproj" Id="c3c0dfec-5887-4125-83f0-cd3301ff1c9d" />
-  <Project Path="src/modules/Modules.System.FileStorage/Modules.System.FileStorage.csproj" Id="db9c6223-1e33-44e9-b970-da8c79ba7572" />
-  <Project Path="src/modules/Modules.System.Identity/Modules.System.Identity.csproj" Id="a6bbe2ff-9257-4882-8b1d-dc431e018f43" />
-  <Project Path="src/modules/Modules.System.Observability/Modules.System.Observability.csproj" Id="343f44bb-7402-42bd-b4e5-42d8bf3e9977" />
-  <Project Path="src/modules/Modules.System.Scalar.ClientGeneration/Modules.System.Scalar.ClientGeneration.csproj" Id="2457d30b-c8f5-4e35-a320-45357b899110" />
+ <Folder Name="/src/Modules/">
+  <Project Path="src/Modules/Modules.System.Bff/Modules.System.Bff.csproj" Id="c3c0dfec-5887-4125-83f0-cd3301ff1c9d" />
+  <Project Path="src/Modules/Modules.System.FileStorage/Modules.System.FileStorage.csproj" Id="db9c6223-1e33-44e9-b970-da8c79ba7572" />
+  <Project Path="src/Modules/Modules.System.Identity/Modules.System.Identity.csproj" Id="a6bbe2ff-9257-4882-8b1d-dc431e018f43" />
+  <Project Path="src/Modules/Modules.System.Observability/Modules.System.Observability.csproj" Id="343f44bb-7402-42bd-b4e5-42d8bf3e9977" />
+  <Project Path="src/Modules/Modules.System.Scalar.ClientGeneration/Modules.System.Scalar.ClientGeneration.csproj" Id="2457d30b-c8f5-4e35-a320-45357b899110" />
  </Folder>
- <Folder Name="/src/shared/">
-  <Project Path="src/shared/Application.Shared/Application.Shared.csproj" Id="48e2f902-cbea-4144-820d-2d05b5347a6e" />
-  <Project Path="src/shared/Domain.Shared/Domain.Shared.csproj" Id="860ae2c0-2a01-478b-a085-3a86385dfce1" />
-  <Project Path="src/shared/Infrastructure.Shared/Infrastructure.Shared.csproj" Id="382b8986-473f-43fc-a289-a4690d14ef0e" />
-  <Project Path="src/shared/Web.Shared/Web.Shared.csproj" Id="a78981c8-1b87-4e57-a926-55983edfd1b4" />
+ <Folder Name="/src/Shared/">
+  <Project Path="src/Shared/Application.Shared/Application.Shared.csproj" Id="48e2f902-cbea-4144-820d-2d05b5347a6e" />
+  <Project Path="src/Shared/Domain.Shared/Domain.Shared.csproj" Id="860ae2c0-2a01-478b-a085-3a86385dfce1" />
+  <Project Path="src/Shared/Infrastructure.Shared/Infrastructure.Shared.csproj" Id="382b8986-473f-43fc-a289-a4690d14ef0e" />
+  <Project Path="src/Shared/Web.Shared/Web.Shared.csproj" Id="a78981c8-1b87-4e57-a926-55983edfd1b4" />
  </Folder>
  <Folder Name="/tests/">
   <Project Path="tests/Foundation.Bff.SqlServerTests/Foundation.Bff.SqlServerTests.csproj" />
   <Project Path="tests/Foundation.Bff.Tests/Foundation.Bff.Tests.csproj" />
   <Project Path="tests/Shinera.Identity.Tests/Shinera.Identity.Tests.csproj" />
+  <Project Path="tests/Shinera.Identity.SqlServerTests/Shinera.Identity.SqlServerTests.csproj" />
  </Folder>
 </Solution>
