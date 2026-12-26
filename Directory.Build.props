@@ -4,9 +4,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+		<NuGetAudit>true</NuGetAudit>
+		<NuGetAuditMode>all</NuGetAuditMode>
 	</PropertyGroup>
-	<ItemGroup>
-		<NuGetAuditSuppress
-			Include="https://github.com/advisories/GHSA-6vhm-j9h7-f9gh" />
-	</ItemGroup>
 </Project>

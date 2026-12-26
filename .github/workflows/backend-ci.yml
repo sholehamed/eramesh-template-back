@@ -85,3 +85,45 @@ jobs:
         run: docker build --file src/Web/Dockerfile --tag eramesh-template-back:ci .
       - name: Migrator Docker build (no publish)
         run: docker build --file src/Migrator/Dockerfile --tag eramesh-template-migrator:ci .
+
+  back-dependency-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore dependency graph
+        run: dotnet restore EraMesh.slnx
+      - name: Generate NuGet direct and transitive advisory report
+        run: |
+          dotnet package list --project EraMesh.slnx --no-restore --include-transitive --vulnerable --format json --output-version 1 > nuget-vulnerabilities.json
+          python3 - <<'PY'
+          import json, os
+          with open("nuget-vulnerabilities.json") as f:
+              report = json.load(f)
+          if not isinstance(report.get("projects"), list) or not report["projects"]:
+              raise SystemExit("NuGet audit returned no project data")
+          if report.get("problems"):
+              raise SystemExit("NuGet audit reported problems; inspect the artifact")
+          findings = set()
+          for project in report["projects"]:
+              for framework in project.get("frameworks", []):
+                  for kind in ("topLevelPackages", "transitivePackages"):
+                      for package in framework.get(kind, []):
+                          for advisory in package.get("vulnerabilities", []):
+                              findings.add((package.get("id"), package.get("resolvedVersion"), advisory.get("severity"), advisory.get("advisoryurl")))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## NuGet advisory inventory (not release approval)\n\n")
+              summary.write(f"Unique package/version/advisory findings: {len(findings)}\n\n")
+              for package, version, severity, url in sorted(findings, key=str):
+                  summary.write(f"- {package} {version}: {severity} — {url}\n")
+          PY
+      - name: Upload dependency evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-dependency-advisories
+          path: nuget-vulnerabilities.json
+          if-no-files-found: warn
