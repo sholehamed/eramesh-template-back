@@ -15,6 +15,7 @@ namespace Infrastructure.Shared
             Action<IServiceProvider, DbContextOptionsBuilder>? configureOptions = null) where TDbContext : DbContext
         {
             var database = DatabaseConfiguration.Read(configuration);
+            database.EnsureApplicationSupported();
 
             services.AddScoped<ISaveChangesInterceptor, AuditableEntityInterceptor>();
             services.AddScoped<ISaveChangesInterceptor, DispatchDomainEventsInterceptor>();

@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Xunit;
+using Npgsql;
 
 namespace Shinera.Identity.Tests;
 
@@ -33,7 +34,29 @@ public sealed class DatabaseConfigurationTests
     {
         var config = Config(("Database:Provider", "PostgreSql"),
             ("ConnectionStrings:Application", "Host=postgres;Database=sample;Username=test;Password=fixture"));
-        Assert.Throws<NotSupportedException>(() => DatabaseConfiguration.Read(config));
+        var database = DatabaseConfiguration.Read(config);
+        Assert.Equal(DatabaseProvider.PostgreSql, database.Provider);
+        Assert.Throws<NotSupportedException>(database.EnsureApplicationSupported);
+        Assert.Throws<InvalidOperationException>(() => database.GetSqlServerConnectionString());
+        using var connection = Assert.IsType<NpgsqlConnection>(database.CreateConnection());
+        var parsed = new NpgsqlConnectionStringBuilder(connection.ConnectionString);
+        Assert.Equal("postgres", parsed.Host);
+        Assert.Equal("sample", parsed.Database);
+        var options = new DbContextOptionsBuilder<ProbeContext>();
+        Assert.Throws<InvalidOperationException>(() => database.ConfigureContext(options, "Probe", typeof(ProbeContext)));
+        database.ConfigureContext(options, "Probe", typeof(ProbeContext), typeof(ProbeContext).Assembly.FullName);
+        using var db = new ProbeContext(options.Options);
+        Assert.Equal("Npgsql.EntityFrameworkCore.PostgreSQL", db.Database.ProviderName);
+    }
+
+    [Fact]
+    public void PostgreSql_requires_named_connection_and_rejects_SQL_Server_only_syntax()
+    {
+        Assert.Throws<InvalidOperationException>(() => DatabaseConfiguration.Read(Config(("Database:Provider", "PostgreSql"))));
+        var error = Assert.Throws<InvalidOperationException>(() => DatabaseConfiguration.Read(Config(
+            ("Database:Provider", "PostgreSql"),
+            ("ConnectionStrings:Application", "Server=sample;Database=sample;MultipleActiveResultSets=true;Password=fixture-secret"))));
+        Assert.DoesNotContain("fixture-secret", error.ToString());
     }
 
     [Fact]

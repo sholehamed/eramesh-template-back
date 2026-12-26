@@ -68,11 +68,53 @@ jobs:
       - name: Identity real SQL Server tests (all, no filter)
         if: success() || failure()
         run: dotnet test tests/Shinera.Identity.SqlServerTests/Shinera.Identity.SqlServerTests.csproj -c Release --logger "trx;LogFileName=identity-sql-results.trx"
+      - name: Shared relational provider contract (SQL Server)
+        if: success() || failure()
+        env:
+          ERAMESH_PROVIDER_TEST_PROVIDER: SqlServer
+          ERAMESH_PROVIDER_TEST_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=CiOnly_EraMesh_Test_1!;Encrypt=True;TrustServerCertificate=True;Connect Timeout=5"
+        run: dotnet test tests/Foundation.Database.Tests/Foundation.Database.Tests.csproj -c Release --logger "trx;LogFileName=provider-sqlserver-results.trx"
       - name: Publish SQL test evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: backend-sqlserver-results
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: warn
+
+  back-db-postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: provider_ci
+          # Disposable CI database only.
+          POSTGRES_PASSWORD: "CiOnly_EraMesh_Postgres_1!"
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U provider_ci -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      ERAMESH_PROVIDER_TEST_PROVIDER: PostgreSql
+      ERAMESH_PROVIDER_TEST_CONNECTION: "Host=127.0.0.1;Port=5432;Database=postgres;Username=provider_ci;Password=CiOnly_EraMesh_Postgres_1!;Timeout=5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Shared relational provider contract (PostgreSQL)
+        run: dotnet test tests/Foundation.Database.Tests/Foundation.Database.Tests.csproj -c Release --logger "trx;LogFileName=provider-postgresql-results.trx"
+      - name: Publish PostgreSQL test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-postgresql-provider-results
           path: tests/**/TestResults/*.trx
           if-no-files-found: warn
 
