@@ -60,6 +60,12 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Contexts
             var assembly = Assembly.GetExecutingAssembly();
             builder.ApplyConfigurationsFromAssembly(assembly);
             base.OnModelCreating(builder);
+
+            // Role retains its nullable TenantId for compatibility with the existing schema.
+            // Null/empty legacy definitions are not visible in an ordinary tenant scope.
+            builder.Entity<Role>().HasQueryFilter("tenant", e =>
+                FilterDisabled || (e.TenantId.HasValue && e.TenantId.Value != Guid.Empty &&
+                    ReadScope.Contains(e.TenantId.Value)));
             foreach(var entityType in builder.Model.GetEntityTypes())
         {
                 if (entityType.BaseType is not null) continue;               // TPH: فقط ریشه

@@ -1360,7 +1360,8 @@ public sealed class TenantRoleGrantSqlServerTests
                 NormalizedEmail = "INACTIVE-TARGET@EXAMPLE.TEST", PasswordHash = "fixture"
             };
             setup.Users.Add(member);
-            var inactiveRole = await setup.Roles.SingleAsync(x => x.Id == roleId);
+            var inactiveRole = await setup.Roles.IgnoreQueryFilters(["tenant"])
+                .SingleAsync(x => x.Id == roleId && x.TenantId == tenantId);
             inactiveRole.IsActive = false;
             await setup.SaveChangesAsync();
 

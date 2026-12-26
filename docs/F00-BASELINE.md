@@ -19,3 +19,7 @@ docker build -f src/Migrator/Dockerfile -t eramesh-template-migrator:local .
 ```
 
 All four test projects participate in the solution; the two SQL Server integration projects require disposable SQL Server and must not run against live data. CI creates its own isolated service. Both builds use repo-root Docker context, matching solution and casing. F00 exit still requires actual exact-head CI evidence, image build, dependency review and resolution of defects; no feature or deployment certified here.
+
+## SQL Server baseline defect: Role isolation
+
+The first full SQL Server run (51993941360) passed 128/134 Identity cases; six existing tests exposed the missing Role tenant read filter and write guard. Role has a nullable `TenantId` in the existing relational schema, unlike `IMustHaveTenant`; apply the named `tenant` filter and the same interceptor checks explicitly without changing the column or role storage model. Ordinary reads hide null/empty scopes; missing scope on new rows requires an authorized active tenant; existing scope reassignment is denied. Master read queries explicitly select the fixed Master storage scope (the authorized platform dashboard retains global counts). Bootstrap and reviewed grant intents remain unchanged. The real SQL suite remains unfiltered; final evidence comes from exact-head CI.

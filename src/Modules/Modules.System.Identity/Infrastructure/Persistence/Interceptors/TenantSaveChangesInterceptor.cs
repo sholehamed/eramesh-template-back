@@ -9,7 +9,7 @@ using Modules.System.Identity.Web.Util;
 namespace Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 
 /// <summary>
-/// Fail-closed write guard for every IMustHaveTenant record.
+/// Fail-closed write guard for every IMustHaveTenant record and Role's nullable legacy scope.
 /// Read-scope overrides NEVER authorize writes.
 /// </summary>
 public sealed class TenantSaveChangesInterceptor(
@@ -34,24 +34,31 @@ public sealed class TenantSaveChangesInterceptor(
     {
         if (context is null) return;
 
-        foreach (var entry in context.ChangeTracker.Entries<IMustHaveTenant>())
+        foreach (var entry in context.ChangeTracker.Entries()
+            .Where(e => e.Entity is IMustHaveTenant or Role))
         {
             if (entry.State is EntityState.Unchanged or EntityState.Detached) continue;
 
+            var scope = entry.Property(nameof(IMustHaveTenant.TenantId));
             if (entry.State is EntityState.Modified or EntityState.Deleted)
             {
-                var original = (Guid)entry.Property(nameof(IMustHaveTenant.TenantId)).OriginalValue!;
-                if (original != entry.Entity.TenantId)
+                var original = (Guid?)scope.OriginalValue;
+                if (original != (Guid?)scope.CurrentValue)
                     throw new UnauthorizedAccessException("Tenant reassignment is forbidden.");
             }
 
             if (trustedWrites.IsBootstrap) continue;
 
-            if (entry.State == EntityState.Added && entry.Entity.TenantId == Guid.Empty)
-                entry.Entity.TenantId = tenant.ActiveTenantId
+            var target = (Guid?)scope.CurrentValue;
+            if (entry.State == EntityState.Added && (target is null || target == Guid.Empty))
+            {
+                target = tenant.ActiveTenantId
                     ?? throw new UnauthorizedAccessException("An active writable tenant is required.");
+                scope.CurrentValue = target.Value;
+            }
 
-            var targetTenant = entry.Entity.TenantId;
+            if (target is not Guid targetTenant || targetTenant == Guid.Empty)
+                throw new UnauthorizedAccessException("A writable tenant scope is required.");
 
             if (trustedWrites.AllowsPlatformTenant(targetTenant))
             {

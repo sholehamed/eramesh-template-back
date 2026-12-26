@@ -105,6 +105,13 @@ public sealed class TenantWriteIsolationSqlServerTests
             await guard.SaveChangesAsync();
             Assert.Equal(a.Id, own.TenantId);
 
+            // Nullable legacy Role scope follows the same assignment and write guard.
+            var noScope = new Role(Guid.Empty, "own-null-scope", null) { TenantId = null };
+            guard.Roles.Add(noScope);
+            await guard.SaveChangesAsync();
+            Assert.Equal(a.Id, noScope.TenantId);
+            Assert.DoesNotContain(await guard.Roles.AsNoTracking().ToListAsync(), x => x.Id == roleB.Id);
+
             // A read filter bypass does not grant a write bypass.
             using (tenant.DisableFilter())
             {
@@ -160,6 +167,10 @@ public sealed class TenantWriteIsolationSqlServerTests
             var foreign = new Tenant(null, "Salon", "salon-write-test", "localhost");
             setup.AddRange(master, foreign);
             await setup.SaveChangesAsync();
+
+            guard.Roles.Add(new Role(Guid.Empty, "anonymous-null-scope", null) { TenantId = null });
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guard.SaveChangesAsync());
+            guard.ChangeTracker.Clear();
 
             guard.Roles.Add(new Role(master.Id, "anonymous-forbidden", null));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guard.SaveChangesAsync());
