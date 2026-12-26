@@ -11,6 +11,9 @@ using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Web.Endpoints;
 using Modules.System.Identity.Web.Util;
 using Xunit;
+using Web.Shared.Util;
+using AutoMapper;
+using Modules.System.Identity.Application.Features.Tenants.Queries;
 
 namespace Shinera.Identity.SqlServerTests;
 
@@ -21,6 +24,72 @@ namespace Shinera.Identity.SqlServerTests;
 /// </summary>
 public sealed class FeatureRegistrySqlServerTests
 {
+    [Fact]
+    public async Task Master_bootstrap_uses_configuration_and_preserves_existing_scope()
+    {
+        await WithIsolatedDatabaseAsync(async db =>
+        {
+            var product = new ProductConfiguration("sample", "Sample Product", "example.test", null, null, null);
+            var first = await DefaultIdentitySeedContributor.EnsureMasterTenantAsync(db, product, true);
+            Assert.Equal(DefaultSeedData.MasterTenantId, first.Id);
+            Assert.Equal("sample", first.Slug);
+            Assert.Equal("Sample Product", first.Name);
+            Assert.Equal("example.test", first.Domain);
+            db.ChangeTracker.Clear();
+
+            var changed = product with { Key = "another", DisplayName = "Another", WorkspaceBaseDomain = "another.test" };
+            var second = await DefaultIdentitySeedContributor.EnsureMasterTenantAsync(db, changed, true);
+            Assert.Equal(first.Id, second.Id);
+            Assert.Equal("sample", second.Slug);
+            Assert.Equal("Sample Product", second.Name);
+            Assert.Equal("example.test", second.Domain);
+            Assert.Single(await db.Tenants.ToListAsync());
+        });
+    }
+
+    [Fact]
+    public async Task Master_bootstrap_rejects_slug_or_domain_owned_by_another_tenant()
+    {
+        await WithIsolatedDatabaseAsync(async db =>
+        {
+            db.Tenants.Add(new Tenant { Name = "Existing", Slug = "sample", Domain = "example.test" });
+            await db.SaveChangesAsync();
+            var product = new ProductConfiguration("sample", "Sample Product", "other.test", null, null, null);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                DefaultIdentitySeedContributor.EnsureMasterTenantAsync(db, product, true));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                DefaultIdentitySeedContributor.EnsureMasterTenantAsync(db, product with { Key = "new", WorkspaceBaseDomain = "example.test" }, true));
+            Assert.False(await db.Tenants.AnyAsync(x => x.Id == DefaultSeedData.MasterTenantId));
+        });
+    }
+
+    [Fact]
+    public async Task Tenant_resolver_trusts_only_configured_workspace_suffix_or_exact_custom_domain()
+    {
+        await WithIsolatedDatabaseAsync(async db =>
+        {
+            var tenant = new Tenant { Name = "Example", Slug = "example", Domain = "custom.test" };
+            db.Tenants.Add(tenant);
+            await db.SaveChangesAsync();
+
+            var mapper = new MapperConfiguration(cfg =>
+                cfg.CreateMap<Tenant, TenantResloveBySlugDto>()).CreateMapper();
+            var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            var handler = new TenantResolveBySlugQueryHandler(db, mapper, config);
+
+            Assert.Equal(tenant.Id, (await handler.Handle(new("custom.test"), CancellationToken.None)).Id);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+                handler.Handle(new("example.shinera.ir"), CancellationToken.None));
+
+            config["Tenant:WorkspaceBaseDomain"] = "workspaces.test";
+            Assert.Equal(tenant.Id, (await handler.Handle(new("example.workspaces.test"), CancellationToken.None)).Id);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+                handler.Handle(new("example.workspaces.test.evil.test"), CancellationToken.None));
+            await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+                handler.Handle(new("nested.example.workspaces.test"), CancellationToken.None));
+        });
+    }
+
     [Fact]
     public async Task First_system_login_bootstrap_creates_complete_admin_once_but_never_restores_revoked_grants()
     {
