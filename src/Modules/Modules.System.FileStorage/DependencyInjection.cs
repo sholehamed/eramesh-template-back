@@ -23,7 +23,7 @@ namespace Modules.System.FileStorage
             app.UseStaticFiles();
             app.MapFallbackToFile("index.html");
             app.MapHangfireDashboardWithNoAuthorizationFilters("/hangfire");
-            app.MapEndpoints($"{configuration["BackendPrefix"]}System/MediaStorage");
+            app.MapEndpoints($"{ApiRoutePrefix.Resolve(configuration)}System/MediaStorage");
             return app;
         }
     }
