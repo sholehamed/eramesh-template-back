@@ -2,6 +2,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using System.Data;
+using Npgsql;
 
 namespace Infrastructure.Shared.Persistence;
 
@@ -38,13 +39,25 @@ public sealed class DatabaseConfiguration
     public static DatabaseConfiguration Read(IConfiguration configuration)
     {
         var provider = ResolveProvider(configuration);
-        // Until EF migrations, raw SQL, BFF and jobs support PostgreSQL together,
-        // refuse the installation before any SQL Server service can initialize.
-        if (provider == DatabaseProvider.PostgreSql)
-            throw new NotSupportedException(
-                "PostgreSql is not enabled yet; provider-specific migrations, session storage and job storage are required.");
-
         var named = configuration.GetConnectionString("Application");
+        if (provider == DatabaseProvider.PostgreSql)
+        {
+            if (string.IsNullOrWhiteSpace(named))
+                throw new InvalidOperationException("ConnectionStrings:Application is required for PostgreSql.");
+            NpgsqlConnectionStringBuilder parsed;
+            try
+            {
+                parsed = new NpgsqlConnectionStringBuilder(named);
+            }
+            catch (ArgumentException)
+            {
+                throw new InvalidOperationException("ConnectionStrings:Application is not a valid PostgreSQL connection string.");
+            }
+            if (string.IsNullOrWhiteSpace(parsed.Host) || string.IsNullOrWhiteSpace(parsed.Database))
+                throw new InvalidOperationException("ConnectionStrings:Application requires a host and database.");
+            return new DatabaseConfiguration(provider, parsed.ConnectionString);
+        }
+
         if (named is not null || configuration["Database:Provider"] is not null)
         {
             if (string.IsNullOrWhiteSpace(named))
@@ -87,12 +100,40 @@ public sealed class DatabaseConfiguration
         return new DatabaseConfiguration(provider, legacy.ConnectionString);
     }
 
-    public IDbConnection CreateConnection() => new SqlConnection(_connectionString);
-
-    public string GetSqlServerConnectionString() => _connectionString;
-
-    public void ConfigureContext(DbContextOptionsBuilder options, string appName, Type contextType)
+    // Infrastructure can be exercised on either provider independently.
+    // The full application remains fail-closed until all mandatory adapters and
+    // migrations are ready; never silently register SQL Server for PostgreSQL.
+    public void EnsureApplicationSupported()
     {
+        if (Provider == DatabaseProvider.PostgreSql)
+            throw new NotSupportedException(
+                "PostgreSql application startup is not enabled yet; provider-specific migrations, session storage and job storage are required.");
+    }
+
+    public IDbConnection CreateConnection() => Provider switch
+    {
+        DatabaseProvider.PostgreSql => new NpgsqlConnection(_connectionString),
+        DatabaseProvider.SqlServer => new SqlConnection(_connectionString),
+        _ => throw new InvalidOperationException("Unsupported database provider.")
+    };
+
+    public string GetSqlServerConnectionString() => Provider == DatabaseProvider.SqlServer
+        ? _connectionString
+        : throw new InvalidOperationException("SQL Server storage cannot use a PostgreSQL connection.");
+
+    public void ConfigureContext(DbContextOptionsBuilder options, string appName, Type contextType,
+        string? postgreSqlMigrationsAssembly = null)
+    {
+        if (Provider == DatabaseProvider.PostgreSql)
+        {
+            if (string.IsNullOrWhiteSpace(postgreSqlMigrationsAssembly))
+                throw new InvalidOperationException("PostgreSql requires an explicit provider-specific migrations assembly.");
+            options.UseNpgsql(_connectionString, pg => pg
+                .MigrationsHistoryTable($"__EFMigrationsHistory_{appName}_PostgreSql")
+                .MigrationsAssembly(postgreSqlMigrationsAssembly));
+            return;
+        }
+
         options.UseSqlServer(_connectionString, sql => sql
             .MigrationsHistoryTable($"__EFMigrationsHistory_{appName}")
             .MigrationsAssembly(contextType.Assembly.FullName!));

@@ -17,6 +17,7 @@ namespace Modules.System.FileStorage.Infrastructure
         public static IServiceCollection AddMediaStorageInfra(this IServiceCollection services, IConfiguration configuration)
         {
             var database = DatabaseConfiguration.Read(configuration);
+            database.EnsureApplicationSupported();
 
             services.AddBaseInfrastructureServices<AppDbContext>(configuration, "mediastorage");
             services.AddScoped<IMediaRepository, MediaRepository>();
