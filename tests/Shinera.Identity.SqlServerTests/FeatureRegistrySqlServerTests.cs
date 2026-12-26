@@ -13,6 +13,7 @@ using Modules.System.Identity.Web.Util;
 using Xunit;
 using Web.Shared.Util;
 using AutoMapper;
+using Infrastructure.Shared.Persistence;
 using Modules.System.Identity.Application.Features.Tenants.Queries;
 
 namespace Shinera.Identity.SqlServerTests;
@@ -24,6 +25,35 @@ namespace Shinera.Identity.SqlServerTests;
 /// </summary>
 public sealed class FeatureRegistrySqlServerTests
 {
+    [Fact]
+    public async Task Shared_configuration_connects_EF_and_raw_SQL_to_the_same_disposable_database()
+    {
+        await WithIsolatedDatabaseAsync(async db =>
+        {
+            var connectionString = new SqlConnectionStringBuilder(
+                Environment.GetEnvironmentVariable("SHINERA_SQLSERVER_TEST_CONNECTION"))
+            {
+                InitialCatalog = db.Database.GetDbConnection().Database
+            };
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:Provider"] = "SqlServer",
+                ["ConnectionStrings:Application"] = connectionString.ConnectionString
+            }).Build();
+            var database = DatabaseConfiguration.Read(config);
+            var options = new DbContextOptionsBuilder<IdentityDbContext>();
+            database.ConfigureContext(options, "Identity", typeof(IdentityDbContext));
+            await using var ef = new IdentityDbContext(options.Options, new TenantContext());
+            Assert.True(await ef.Database.CanConnectAsync());
+
+            await using var raw = Assert.IsType<SqlConnection>(database.CreateConnection());
+            await raw.OpenAsync();
+            await using var command = raw.CreateCommand();
+            command.CommandText = "SELECT DB_NAME()";
+            Assert.Equal(ef.Database.GetDbConnection().Database, (string?)await command.ExecuteScalarAsync());
+        });
+    }
+
     [Fact]
     public async Task Master_bootstrap_uses_configuration_and_preserves_existing_scope()
     {

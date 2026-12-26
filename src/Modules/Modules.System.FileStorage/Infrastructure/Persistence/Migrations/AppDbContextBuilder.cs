@@ -1,5 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.Extensions.Configuration;
+using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Migrations
@@ -8,16 +10,11 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Migrations
     {
         public AppDbContext CreateDbContext(string[] args)
         {
-            var DBNAME = "MyRestafeDb";
-
-            var SqlConnectionString =
-                $"Server={Environment.GetEnvironmentVariable("DataBaseServer")};Database={DBNAME};User Id={Environment.GetEnvironmentVariable("DataBaseUsername")};password={Environment.GetEnvironmentVariable("DataBasePassword")};MultipleActiveResultSets=true;TrustServerCertificate=True";
-
-            var opt =new DbContextOptionsBuilder<AppDbContext>();
-            opt.UseSqlServer(SqlConnectionString, s => s.MigrationsHistoryTable($"__EFMigrationsHistory_MediaStorage")
-                .MigrationsAssembly(typeof(AppDbContextBuilder).Assembly.FullName));
-            var db=new AppDbContext(opt.Options);
-            return db;
+            var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+            var database = DatabaseConfiguration.Read(configuration);
+            var opt = new DbContextOptionsBuilder<AppDbContext>();
+            database.ConfigureContext(opt, "mediastorage", typeof(AppDbContext));
+            return new AppDbContext(opt.Options);
         }
     }
 }

@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.HttpOverrides;
 using Web.Shared.Util;
+using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage;
 using Modules.System.Bff;
 using Server.Bff;
@@ -22,6 +23,8 @@ namespace Server
             if (builder.Configuration["Tenant:WorkspaceBaseDomain"] is not null)
                 builder.Configuration["Tenant:WorkspaceBaseDomain"] = product.WorkspaceBaseDomain;
             builder.Services.AddSingleton(product);
+            // Fail closed on invalid or not-yet-supported provider before storage registrations.
+            _ = DatabaseConfiguration.Read(builder.Configuration);
 
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);

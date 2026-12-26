@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Infrastructure.Shared;
+using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage.Infrastructure.Jobs;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
@@ -15,10 +16,7 @@ namespace Modules.System.FileStorage.Infrastructure
     {
         public static IServiceCollection AddMediaStorageInfra(this IServiceCollection services, IConfiguration configuration)
         {
-            var DBNAME = configuration["DBNAME"];
-
-            var SqlConnectionString =
-                $"Server={Environment.GetEnvironmentVariable("DataBaseServer")};Database={DBNAME};User Id={Environment.GetEnvironmentVariable("DataBaseUsername")};password={Environment.GetEnvironmentVariable("DataBasePassword")};MultipleActiveResultSets=true;TrustServerCertificate=True";
+            var database = DatabaseConfiguration.Read(configuration);
 
             services.AddBaseInfrastructureServices<AppDbContext>(configuration, "mediastorage");
             services.AddScoped<IMediaRepository, MediaRepository>();
@@ -27,7 +25,7 @@ namespace Modules.System.FileStorage.Infrastructure
             services.AddSingleton<ITempFileWorkspace, TempFileWorkspace>();
             services.AddScoped<IMediaProcessingJob, MediaProcessingJob>();
             services.AddHangfire(config =>
-               config.UseSqlServerStorage(SqlConnectionString));
+               config.UseSqlServerStorage(database.GetSqlServerConnectionString()));
 
             services.AddHangfireServer();
             return services;
