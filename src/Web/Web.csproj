@@ -11,11 +11,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\modules\Modules.System.Bff\Modules.System.Bff.csproj" />
-    <ProjectReference Include="..\modules\Modules.System.FileStorage\Modules.System.FileStorage.csproj" />
-    <ProjectReference Include="..\modules\Modules.System.Identity\Modules.System.Identity.csproj" />
-    <ProjectReference Include="..\modules\Modules.System.Observability\Modules.System.Observability.csproj" />
-    <ProjectReference Include="..\modules\Modules.System.Scalar.ClientGeneration\Modules.System.Scalar.ClientGeneration.csproj" />
+    <ProjectReference Include="..\Modules\Modules.System.Bff\Modules.System.Bff.csproj" />
+    <ProjectReference Include="..\Modules\Modules.System.FileStorage\Modules.System.FileStorage.csproj" />
+    <ProjectReference Include="..\Modules\Modules.System.Identity\Modules.System.Identity.csproj" />
+    <ProjectReference Include="..\Modules\Modules.System.Observability\Modules.System.Observability.csproj" />
+    <ProjectReference Include="..\Modules\Modules.System.Scalar.ClientGeneration\Modules.System.Scalar.ClientGeneration.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Bff/SqlServerBffSessionStore.sql" LogicalName="Foundation.Bff.SqlServerSchema.sql" />
   </ItemGroup>
 
 </Project>

@@ -29,7 +29,9 @@ namespace Roles.System.Identity.Application.Features.Roles.Queries
     {
         public async Task<PagedList<RolePagedListDto>> Handle(RolePagedListQuery request, CancellationToken cancellationToken)
         {
-            var _list = dbContext.Roles.AsNoTracking().Where(x=>x.Scope==RoleScope.System);
+            var master = global::Modules.System.Identity.Infrastructure.Persistence.DefaultSeedData.MasterTenant.Id;
+            var _list = dbContext.Roles.IgnoreQueryFilters(["tenant"]).AsNoTracking()
+                .Where(x => x.TenantId == master && x.Scope == RoleScope.System);
             var res = await request.ToPaging(_list, mapper);
             return res;
         }

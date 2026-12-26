@@ -52,7 +52,7 @@ public sealed class SuperDashboardQueryHandler(IIdentityDbContext db)
         var tenants = db.Tenants.AsNoTracking()
             .Where(x => x.Id != DefaultSeedData.MasterTenant.Id);
         var users = db.Users.AsNoTracking();
-        var roles = db.Roles.AsNoTracking();
+        var roles = db.Roles.IgnoreQueryFilters(["tenant"]).AsNoTracking();
 
         var totalTenants = await tenants.CountAsync(cancellationToken);
         var activeTenants = await tenants.CountAsync(x => x.IsActive, cancellationToken);

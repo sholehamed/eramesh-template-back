@@ -17,7 +17,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/modules/Modules.System.Identity/Modules.System.Identity.csproj" />
-    <ProjectReference Include="../../src/modules/Modules.System.Observability/Modules.System.Observability.csproj" />
+    <ProjectReference Include="../../src/Modules/Modules.System.Identity/Modules.System.Identity.csproj" />
+    <ProjectReference Include="../../src/Modules/Modules.System.Observability/Modules.System.Observability.csproj" />
   </ItemGroup>
 </Project>

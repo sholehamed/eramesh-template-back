@@ -6,14 +6,16 @@
 	</ItemGroup>
 	<ItemGroup>
 		<PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.10" />
-		<PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.14" />
-		<PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.14" />
-		<PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.14" />
+		<PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+		<PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.1" />
+		<PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
 		<PackageVersion Include="coverlet.collector" Version="10.1.0" />
 		<PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
 		<PackageVersion Include="xunit" Version="2.9.3" />
 		<PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
 		<PackageVersion Include="AutoMapper" Version="14.0.0" />
+		<PackageVersion Include="Dapper" Version="2.1.72" />
+		<PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
 		<PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.1" />
 		<PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" />
@@ -37,7 +39,6 @@
 		<PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
 		<PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
 		<PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.22.0" />
-		<PackageVersion Include="Riok.Mapperly" Version="4.3.1" />
 		<PackageVersion Include="Scalar.AspNetCore" Version="3.6.0" />
 		<PackageVersion Include="SkiaSharp" Version="4.159.0" />
 		<PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />

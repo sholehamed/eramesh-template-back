@@ -58,9 +58,10 @@ namespace Modules.System.Identity.Application.Features.Roles.Queries
 
        public async Task<RolePermissionTreeResponseDto> Handle(RolePermissionsTreeQuery request, CancellationToken cancellationToken)
         {
+            var master = global::Modules.System.Identity.Infrastructure.Persistence.DefaultSeedData.MasterTenant.Id;
             var selectedPermissionIds = await _context.RolePermissions
-             .AsNoTracking()
-             .Where(x => x.RoleId == request.RoleId)
+             .IgnoreQueryFilters(["tenant"]).AsNoTracking()
+             .Where(x => x.RoleId == request.RoleId && x.TenantId == master && x.Role!.TenantId == master)
              .Select(x => x.PermissionId)
              .ToListAsync(cancellationToken);
 

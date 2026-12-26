@@ -1,4 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- Preserve the original Foundation friend assembly for testing internal write guards. -->
+    <InternalsVisibleTo Include="Shinera.Identity.SqlServerTests" />
+  </ItemGroup>
 
   
 
@@ -12,7 +16,7 @@
   
 
   <ItemGroup>
-    <ProjectReference Include="..\..\shared\Web.Shared\Web.Shared.csproj" />
+    <ProjectReference Include="..\..\Shared\Web.Shared\Web.Shared.csproj" />
     <ProjectReference Include="..\Modules.System.Observability\Modules.System.Observability.csproj" />
   </ItemGroup>
 

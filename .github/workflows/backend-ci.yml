@@ -1,0 +1,87 @@
+name: Backend CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  back-build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet --info
+      - name: Restore all solution projects
+        run: dotnet restore EraMesh.slnx
+      - name: Build all solution projects
+        run: dotnet build EraMesh.slnx --no-restore -c Release
+      - name: BFF unit and HTTP tests
+        run: dotnet test tests/Foundation.Bff.Tests/Foundation.Bff.Tests.csproj --no-build -c Release --logger "trx;LogFileName=bff-results.trx"
+      - name: Identity unit and HTTP tests
+        run: dotnet test tests/Shinera.Identity.Tests/Shinera.Identity.Tests.csproj --no-build -c Release --logger "trx;LogFileName=identity-results.trx"
+      - name: Publish test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-unit-results
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: warn
+
+  back-db-sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Disposable, isolated CI container only; never use in any deployment.
+          MSSQL_SA_PASSWORD: "CiOnly_EraMesh_Test_1!"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CiOnly_EraMesh_Test_1!' -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      SHINERA_SQLSERVER_TEST_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=CiOnly_EraMesh_Test_1!;Encrypt=True;TrustServerCertificate=True;Connect Timeout=5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: BFF real SQL Server tests
+        run: dotnet test tests/Foundation.Bff.SqlServerTests/Foundation.Bff.SqlServerTests.csproj -c Release --logger "trx;LogFileName=bff-sql-results.trx"
+      - name: Identity real SQL Server tests (all, no filter)
+        if: success() || failure()
+        run: dotnet test tests/Shinera.Identity.SqlServerTests/Shinera.Identity.SqlServerTests.csproj -c Release --logger "trx;LogFileName=identity-sql-results.trx"
+      - name: Publish SQL test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-sqlserver-results
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: warn
+
+  back-image-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: API Docker build (no publish)
+        run: docker build --file src/Web/Dockerfile --tag eramesh-template-back:ci .
+      - name: Migrator Docker build (no publish)
+        run: docker build --file src/Migrator/Dockerfile --tag eramesh-template-migrator:ci .
