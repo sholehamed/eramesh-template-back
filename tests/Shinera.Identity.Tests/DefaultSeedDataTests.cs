@@ -3,6 +3,7 @@ using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 using Modules.System.Identity.Web.Util;
 using Xunit;
+using Web.Shared.Util;
 
 namespace Shinera.Identity.Tests;
 
@@ -27,6 +28,17 @@ public sealed class DefaultSeedDataTests
         // migration, seed run or isolated DbContext fixture.
         first.Name = "changed in a different DbContext";
         Assert.Equal("Master Tenant", DefaultSeedData.MasterTenant.Name);
+    }
+
+    [Fact]
+    public void Missing_development_domain_does_not_bind_master_to_localhost()
+    {
+        var product = new ProductConfiguration("eramesh", "EraMesh", "localhost", null, null, null);
+        var tenant = DefaultSeedData.CreateMasterTenant(product, false);
+        Assert.Equal(DefaultSeedData.MasterTenantId, tenant.Id);
+        Assert.Equal("eramesh", tenant.Slug);
+        Assert.Null(tenant.Domain);
+        Assert.Null(DefaultSeedData.CreateMasterTenant(product, true).Domain);
     }
 
     [Fact]

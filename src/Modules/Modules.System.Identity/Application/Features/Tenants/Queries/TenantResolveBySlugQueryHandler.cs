@@ -52,19 +52,19 @@ namespace Modules.System.Identity.Application.Features.Tenants.Queries
             // Match custom domains exactly. Only trusted base-domain subdomains
             // may resolve by their leading label; never resolve `slug.evil.com`.
             var host = (request.slug ?? "").Trim().ToLowerInvariant().TrimEnd('.');
-            var baseDomain = (_configuration["Tenant:WorkspaceBaseDomain"] ?? "shinera.ir")
+            var baseDomain = _configuration["Tenant:WorkspaceBaseDomain"]?
                 .Trim().ToLowerInvariant().Trim('.');
             var suffix = "." + baseDomain;
-            var slug = host.EndsWith(suffix, StringComparison.Ordinal)
+            var slug = !string.IsNullOrEmpty(baseDomain) && host.EndsWith(suffix, StringComparison.Ordinal)
                 ? host[..^suffix.Length]
                 : null;
             var tenantQuery = _context.Tenants.AsNoTracking()
                 .Where(x => x.IsActive);
-            var match = await tenantQuery.FirstOrDefaultAsync(x => x.Domain == host);
+            var match = await tenantQuery.FirstOrDefaultAsync(x => x.Domain == host, cancellationToken);
             if (match is null && slug is not null &&
                 slug.Length > 0 && !slug.Contains('.'))
             {
-                match = await tenantQuery.FirstOrDefaultAsync(x => x.Slug == slug);
+                match = await tenantQuery.FirstOrDefaultAsync(x => x.Slug == slug, cancellationToken);
             }
             if (match is null)
                 throw new KeyNotFoundException("Workspace not found.");

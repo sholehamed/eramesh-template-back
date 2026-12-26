@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using OpenIddict.Abstractions;
+using Web.Shared.Util;
 
 namespace Modules.System.Identity.Infrastructure.Persistence;
 
@@ -27,16 +28,16 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
         var configuration = services.GetRequiredService<IConfiguration>();
         var environment = services.GetRequiredService<IHostEnvironment>();
 
+        var product = ProductConfiguration.Read(configuration, environment.IsDevelopment());
+
         await SeedOpenIddictAsync(applications);
         await OpenIddictBffClientSeeder.SeedAsync(applications, configuration, environment);
 
         // The stable Master storage scope is always required; new catalog
         // definitions and Master-role permissions are added ONLY to a fresh DB.
         // On restarts or preexisting installations do not revive revoked grants.
-        var master = await EnsureTenantAsync(db, DefaultSeedData.CreateMasterTenant());
-        if (master.Id != DefaultSeedData.MasterTenantId)
-            throw new InvalidOperationException(
-                "Master Tenant id does not match the stable first-install scope.");
+        var master = await EnsureMasterTenantAsync(db, product,
+            configuration["Tenant:WorkspaceBaseDomain"] is not null);
 
         await InitialAccessBootstrap.SeedFreshInstallAsync(db);
         // Historical platform keys still need additive definition-only support
@@ -148,6 +149,25 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
             db.UserRoles.Add(new UserRole(masterId, admin.Id, role.Id));
             await db.SaveChangesAsync();
         }
+    }
+
+    internal static async Task<Tenant> EnsureMasterTenantAsync(
+        IdentityDbContext db, ProductConfiguration product, bool hasConfiguredDomain)
+    {
+        // The ID, not mutable product metadata, identifies the platform scope.
+        // Never rename, rebind, reactivate or recreate an existing Master Tenant.
+        var existing = await db.Tenants.IgnoreQueryFilters()
+            .SingleOrDefaultAsync(t => t.Id == DefaultSeedData.MasterTenantId);
+        if (existing is not null) return existing;
+
+        var seed = DefaultSeedData.CreateMasterTenant(product, hasConfiguredDomain);
+        if (await db.Tenants.IgnoreQueryFilters().AnyAsync(t =>
+                t.Slug == seed.Slug || (seed.Domain != null && t.Domain == seed.Domain)))
+            throw new InvalidOperationException(
+                "The configured Master Tenant slug or domain belongs to another tenant.");
+        db.Tenants.Add(seed);
+        await db.SaveChangesAsync();
+        return seed;
     }
 
     private static async Task<Tenant> EnsureTenantAsync(

@@ -1,5 +1,6 @@
 using Domain.Shared.Util;
 using Modules.System.Identity.Domain.Entities;
+using Web.Shared.Util;
 
 namespace Modules.System.Identity.Infrastructure.Persistence;
 
@@ -31,8 +32,19 @@ public static class DefaultSeedData
     // tracked Tenant instance across different DbContext lifetimes.
     public static Tenant MasterTenant => CreateMasterTenant();
 
+    // Historical blueprint retained for fixtures and existing callers.
+    // Runtime bootstrap must use the installation-specific overload below.
     public static Tenant CreateMasterTenant() =>
         new(MasterTenantId, null, "Master Tenant", "shinera", "shinera.ir", true);
+
+    public static Tenant CreateMasterTenant(ProductConfiguration product, bool hasConfiguredDomain) =>
+        new(MasterTenantId, null, product.DisplayName, product.Key, product.WorkspaceBaseDomain, true)
+        {
+            // localhost belongs to disposable local HTTP fixtures, not a
+            // production platform domain. A metadata default grants no host.
+            Domain = hasConfiguredDomain && product.WorkspaceBaseDomain != "localhost"
+                ? product.WorkspaceBaseDomain : null
+        };
 
     public const string SuperAdminRoleName = "superadmin";
     public const string DevelopmentAdminUserName = "admin";
