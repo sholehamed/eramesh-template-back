@@ -11,5 +11,62 @@
   ],
   "tags": {
     "type": "solution"
-  }
+  },
+  "sources": [
+    {
+      "source": "./",
+      "target": "./",
+      "include": [
+        "EraMesh.slnx",
+        "Directory.Build.props",
+        "Directory.Build.targets",
+        "Directory.Packages.props",
+        "global.json",
+        ".gitignore",
+        ".dockerignore",
+        "AGENTS.md",
+        ".github/**/*",
+        "docs/**/*",
+        "src/**/*",
+        "tests/**/*"
+      ],
+      "exclude": [
+        "**/[Bb]in/**",
+        "**/[Oo]bj/**",
+        "**/node_modules/**",
+        "**/TestResults/**",
+        "**/.git/**",
+        "**/.vs/**",
+        "**/.idea/**",
+        "**/.vscode/**",
+        "**/.template.config/**",
+        "**/artifacts/**",
+        "**/publish/**",
+        "**/*.user",
+        "**/*.suo",
+        "**/*.trx",
+        "**/*.log",
+        "**/.env",
+        "**/.env.*",
+        "**/*.pfx",
+        "**/*.p12",
+        "**/*.pem",
+        "**/*.key",
+        "**/secrets*.json",
+        "**/appsettings.Local.json",
+        "**/appsettings.Production.json",
+        ".github/workflows/template-generation.yml"
+      ],
+      "copyOnly": [
+        "src/**/*",
+        "tests/**/*",
+        "Directory.Build.props",
+        "Directory.Build.targets",
+        "Directory.Packages.props",
+        "global.json",
+        ".gitignore",
+        ".dockerignore"
+      ]
+    }
+  ]
 }
