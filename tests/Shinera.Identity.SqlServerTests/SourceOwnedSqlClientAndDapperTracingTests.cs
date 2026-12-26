@@ -1,7 +1,7 @@
 using System.Data;
 using System.Diagnostics;
 using Dapper;
-using Infrastructure.SharedKernel.Observability;
+using Infrastructure.Shared.Observability;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
