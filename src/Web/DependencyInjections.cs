@@ -16,6 +16,12 @@ namespace Server
         {
             // Validate route contract before registering services or initializing storage.
             _ = ApiRoutePrefix.Resolve(builder.Configuration);
+            var product = ProductConfiguration.Read(builder.Configuration, builder.Environment.IsDevelopment());
+            // Normalize an explicitly supplied legacy domain for all existing consumers.
+            // Never enable a missing host policy from presentation-only dev defaults.
+            if (builder.Configuration["Tenant:WorkspaceBaseDomain"] is not null)
+                builder.Configuration["Tenant:WorkspaceBaseDomain"] = product.WorkspaceBaseDomain;
+            builder.Services.AddSingleton(product);
 
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
@@ -41,8 +47,7 @@ namespace Server
             var explicitOrigins = new HashSet<string>(
                 (builder.Configuration["Cors"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 StringComparer.OrdinalIgnoreCase);
-            var workspaceDomain = (builder.Configuration["Tenant:WorkspaceBaseDomain"] ?? "shinera.ir")
-                .Trim().Trim('.').ToLowerInvariant();
+            var workspaceDomain = product.WorkspaceBaseDomain;
             builder.Services.AddCors(options =>
             {
                 options.AddPolicy("Cors", policy =>
@@ -102,6 +107,7 @@ namespace Server
 
             app.UseIdentityModule(configuration);
             app.MapBffEndpoints(configuration);
+            app.MapProductConfiguration();
 
             // Salon Modules
           
