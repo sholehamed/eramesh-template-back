@@ -9,9 +9,11 @@ namespace Infrastructure.Shared.Persistence.Configurations;
 public static class PostgreSqlRowVersion
 {
     public static void Configure<TEntity>(EntityTypeBuilder<TEntity> builder) where TEntity : class, IEntity
+        => Configure(builder.Property(e => e.RowVersion));
+
+    public static void Configure(PropertyBuilder<byte[]> property)
     {
-        builder.Property(e => e.RowVersion)
-            .HasConversion(value => ToXmin(value), value => FromXmin(value))
+        property.HasConversion(value => ToXmin(value), value => FromXmin(value))
             .HasColumnName("xmin")
             .HasColumnType("xid")
             .IsRowVersion();

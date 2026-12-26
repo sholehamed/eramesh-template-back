@@ -17,15 +17,15 @@ internal sealed class TenantPlanOrderConfiguration : AuditEntityConfiguration<Te
         b.ToTable("TenantPlanOrders", t =>
         {
             t.HasCheckConstraint("CK_TenantPlanOrders_Status",
-                "[Status] IN ('Pending','Settled','Cancelled','Refunded')");
+                IdentityRelationalSql.For(b, "[Status] IN ('Pending','Settled','Cancelled','Refunded')"));
             t.HasCheckConstraint("CK_TenantPlanOrders_Amounts",
-                "[GrossAmount] >= 0 AND [DiscountAmount] >= 0 AND [DiscountAmount] <= [GrossAmount] AND [NetAmount] = [GrossAmount] - [DiscountAmount]");
+                IdentityRelationalSql.For(b, "[GrossAmount] >= 0 AND [DiscountAmount] >= 0 AND [DiscountAmount] <= [GrossAmount] AND [NetAmount] = [GrossAmount] - [DiscountAmount]"));
             t.HasCheckConstraint("CK_TenantPlanOrders_BillingCycle",
-                "[BillingCycle] IN ('monthly','yearly')");
+                IdentityRelationalSql.For(b, "[BillingCycle] IN ('monthly','yearly')"));
             t.HasCheckConstraint("CK_TenantPlanOrders_Currency",
-                "[Currency] = 'IRR'");
+                IdentityRelationalSql.For(b, "[Currency] = 'IRR'"));
             t.HasCheckConstraint("CK_TenantPlanOrders_Settlement",
-                "([Status] <> 'Settled') OR ([SettledAtUtc] IS NOT NULL AND [SettlementKind] IS NOT NULL AND [SettlementReference] IS NOT NULL AND [SettlementReference] <> '' AND (([NetAmount] = 0 AND [SettlementKind] = 'ZeroTotalCoupon') OR ([NetAmount] > 0 AND [SettlementKind] IN ('GatewayVerified','ExternalManual'))))");
+                IdentityRelationalSql.For(b, "([Status] <> 'Settled') OR ([SettledAtUtc] IS NOT NULL AND [SettlementKind] IS NOT NULL AND [SettlementReference] IS NOT NULL AND [SettlementReference] <> '' AND (([NetAmount] = 0 AND [SettlementKind] = 'ZeroTotalCoupon') OR ([NetAmount] > 0 AND [SettlementKind] IN ('GatewayVerified','ExternalManual'))))"));
         });
         b.Property(x => x.Status).HasMaxLength(16).IsRequired();
         b.Property(x => x.BillingCycle).HasMaxLength(24).IsRequired();
@@ -37,7 +37,7 @@ internal sealed class TenantPlanOrderConfiguration : AuditEntityConfiguration<Te
         b.Property(x => x.SettlementReference).HasMaxLength(160);
         b.Property(x => x.IdempotencyKey).HasMaxLength(100);
         b.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
-            .IsUnique().HasFilter("[IdempotencyKey] IS NOT NULL");
+            .IsUnique().HasFilter(IdentityRelationalSql.For(b, "[IdempotencyKey] IS NOT NULL"));
         b.HasIndex(x => new { x.TenantId, x.Status, x.SettledAtUtc });
         b.HasOne<CatalogDiscountCoupon>().WithMany().HasForeignKey(x => x.CouponId)
             .OnDelete(DeleteBehavior.Restrict);
@@ -56,11 +56,11 @@ internal sealed class TenantSubscriptionConfiguration : AuditEntityConfiguration
         b.ToTable("TenantSubscriptions", t =>
         {
             t.HasCheckConstraint("CK_TenantSubscriptions_Status",
-                "[Status] IN ('Pending','Active','Expired','Cancelled')");
+                IdentityRelationalSql.For(b, "[Status] IN ('Pending','Active','Expired','Cancelled')"));
             t.HasCheckConstraint("CK_TenantSubscriptions_Period",
-                "[EndsAtUtc] > [StartsAtUtc]");
+                IdentityRelationalSql.For(b, "[EndsAtUtc] > [StartsAtUtc]"));
             t.HasCheckConstraint("CK_TenantSubscriptions_Activation",
-                "[Status] <> 'Active' OR ([SourceOrderId] IS NOT NULL AND [ActivatedAtUtc] IS NOT NULL)");
+                IdentityRelationalSql.For(b, "[Status] <> 'Active' OR ([SourceOrderId] IS NOT NULL AND [ActivatedAtUtc] IS NOT NULL)"));
         });
         b.Property(x => x.Status).HasMaxLength(16).IsRequired();
         b.HasIndex(x => new { x.TenantId, x.Status, x.EndsAtUtc });
@@ -69,9 +69,9 @@ internal sealed class TenantSubscriptionConfiguration : AuditEntityConfiguration
         // is relaxed. Expired rows remain historical/auditable.
         b.HasIndex(x => x.TenantId).IsUnique()
             .HasDatabaseName("UX_TenantSubscriptions_OneActive")
-            .HasFilter("[Status] = 'Active'");
+            .HasFilter(IdentityRelationalSql.For(b, "[Status] = 'Active'"));
         b.HasIndex(x => x.SourceOrderId).IsUnique()
-            .HasFilter("[SourceOrderId] IS NOT NULL");
+            .HasFilter(IdentityRelationalSql.For(b, "[SourceOrderId] IS NOT NULL"));
         b.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId)
             .OnDelete(DeleteBehavior.Restrict);
         b.HasOne<CatalogPlanVersion>().WithMany().HasForeignKey(x => x.PlanVersionId)

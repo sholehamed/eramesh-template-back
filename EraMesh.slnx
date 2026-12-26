@@ -16,6 +16,7 @@
   <Project Path="src/Modules/Modules.System.FileStorage/Modules.System.FileStorage.csproj" Id="db9c6223-1e33-44e9-b970-da8c79ba7572" />
   <Project Path="src/Modules/Modules.System.FileStorage.Migrations.PostgreSql/Modules.System.FileStorage.Migrations.PostgreSql.csproj" />
   <Project Path="src/Modules/Modules.System.Identity/Modules.System.Identity.csproj" Id="a6bbe2ff-9257-4882-8b1d-dc431e018f43" />
+  <Project Path="src/Modules/Modules.System.Identity.Migrations.PostgreSql/Modules.System.Identity.Migrations.PostgreSql.csproj" />
   <Project Path="src/Modules/Modules.System.Observability/Modules.System.Observability.csproj" Id="343f44bb-7402-42bd-b4e5-42d8bf3e9977" />
   <Project Path="src/Modules/Modules.System.Scalar.ClientGeneration/Modules.System.Scalar.ClientGeneration.csproj" Id="2457d30b-c8f5-4e35-a320-45357b899110" />
  </Folder>

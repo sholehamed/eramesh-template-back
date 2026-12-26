@@ -1,5 +1,8 @@
 ﻿using Domain.Shared.Common;
 using Infrastructure.Shared.Persistence.Contexts;
+using Infrastructure.Shared.Persistence.Configurations;
+using Modules.System.Identity.Infrastructure.Persistence.Configurations;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using System.Reflection;
@@ -58,8 +61,33 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Contexts
         {
             builder.UseOpenIddict();
             var assembly = Assembly.GetExecutingAssembly();
-            builder.ApplyConfigurationsFromAssembly(assembly);
+            var postgreSql = Database.IsNpgsql();
+            // The marker is needed only during configuration; never persist it
+            // in the model or migration snapshot.
+            if (postgreSql)
+                builder.Model.SetAnnotation(IdentityRelationalSql.PostgreSqlModel, true);
+            try
+            {
+                builder.ApplyConfigurationsFromAssembly(assembly);
+            }
+            finally
+            {
+                if (postgreSql)
+                    builder.Model.RemoveAnnotation(IdentityRelationalSql.PostgreSqlModel);
+            }
             base.OnModelCreating(builder);
+
+            if (postgreSql)
+            {
+                foreach (var entity in builder.Model.GetEntityTypes().ToArray())
+                {
+                    if (!typeof(IEntity).IsAssignableFrom(entity.ClrType)) continue;
+                    var rowVersion = entity.FindProperty(nameof(IEntity.RowVersion));
+                    if (rowVersion is { ClrType: var type, IsConcurrencyToken: true, ValueGenerated: ValueGenerated.OnAddOrUpdate }
+                        && type == typeof(byte[]))
+                        PostgreSqlRowVersion.Configure(builder.Entity(entity.ClrType).Property<byte[]>(nameof(IEntity.RowVersion)));
+                }
+            }
 
             // Role retains its nullable TenantId for compatibility with the existing schema.
             // Null/empty legacy definitions are not visible in an ordinary tenant scope.

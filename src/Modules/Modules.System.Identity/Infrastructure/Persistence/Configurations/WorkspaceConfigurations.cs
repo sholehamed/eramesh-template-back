@@ -36,7 +36,7 @@ internal sealed class BranchConfiguration : AuditEntityConfiguration<Branch>
         base.Configure(builder);
         builder.ToTable("Branches");
         builder.HasIndex(x => new { x.TenantId, x.IsMain })
-            .IsUnique().HasFilter("[IsMain] = 1");
+            .IsUnique().HasFilter(IdentityRelationalSql.For(builder, "[IsMain] = 1"));
         builder.HasOne(x => x.Tenant).WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
         builder.Property(x => x.Name).HasMaxLength(120).IsRequired();
         builder.Property(x => x.Phone).HasMaxLength(20);

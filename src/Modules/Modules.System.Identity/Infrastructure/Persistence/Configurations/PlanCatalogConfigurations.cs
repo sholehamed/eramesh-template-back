@@ -15,7 +15,7 @@ internal sealed class CatalogPlanConfiguration : AuditEntityConfiguration<Catalo
         b.ToTable("CatalogPlans", t =>
         {
             t.HasTrigger("TR_CatalogPlans_ImmutablePublishedIdentity");
-            t.HasCheckConstraint("CK_CatalogPlans_Parent", "[ParentPlanId] IS NULL OR [ParentPlanId] <> [Id]");
+            t.HasCheckConstraint("CK_CatalogPlans_Parent", IdentityRelationalSql.For(b, "[ParentPlanId] IS NULL OR [ParentPlanId] <> [Id]"));
         });
         b.Property(x => x.Code).HasMaxLength(80).IsRequired();
         b.Property(x => x.Name).HasMaxLength(200).IsRequired();
@@ -35,11 +35,11 @@ internal sealed class CatalogPlanVersionConfiguration : AuditEntityConfiguration
         b.ToTable("CatalogPlanVersions", t =>
         {
             t.HasTrigger("TR_CatalogPlanVersions_Immutable");
-            t.HasCheckConstraint("CK_CatalogPlanVersions_Version", "[VersionNumber] > 0");
+            t.HasCheckConstraint("CK_CatalogPlanVersions_Version", IdentityRelationalSql.For(b, "[VersionNumber] > 0"));
             t.HasCheckConstraint("CK_CatalogPlanVersions_Status",
-                "[Status] IN ('Draft','Published','Retired')");
+                IdentityRelationalSql.For(b, "[Status] IN ('Draft','Published','Retired')"));
             t.HasCheckConstraint("CK_CatalogPlanVersions_PublishedAt",
-                "[Status] <> 'Published' OR [PublishedAtUtc] IS NOT NULL");
+                IdentityRelationalSql.For(b, "[Status] <> 'Published' OR [PublishedAtUtc] IS NOT NULL"));
         });
         b.Property(x => x.Status).HasMaxLength(16).IsRequired();
         b.Property(x => x.ContentFingerprint).HasMaxLength(64);
@@ -80,11 +80,11 @@ internal sealed class CatalogCapabilityDefinitionConfiguration
         b.ToTable("CatalogCapabilityDefinitions", t =>
         {
             t.HasCheckConstraint("CK_CatalogCapabilityDefinitions_Kind",
-                "[Kind] IN ('Feature','CountLimit','PeriodQuota','AllowedModes')");
+                IdentityRelationalSql.For(b, "[Kind] IN ('Feature','CountLimit','PeriodQuota','AllowedModes')"));
             t.HasCheckConstraint("CK_CatalogCapabilityDefinitions_ValueKind",
-                "[ValueKind] IN ('Boolean','Integer','ModeSet')");
+                IdentityRelationalSql.For(b, "[ValueKind] IN ('Boolean','Integer','ModeSet')"));
             t.HasCheckConstraint("CK_CatalogCapabilityDefinitions_Merge",
-                "[MergePolicy] IN ('Override','Additive','Maximum','SetUnion','DenyWins')");
+                IdentityRelationalSql.For(b, "[MergePolicy] IN ('Override','Additive','Maximum','SetUnion','DenyWins')"));
         });
         b.Property(x => x.Code).HasMaxLength(150).IsRequired();
         b.Property(x => x.Title).HasMaxLength(200).IsRequired();
@@ -110,9 +110,9 @@ internal sealed class CatalogPlanVersionCapabilityValueConfiguration
         {
             t.HasTrigger("TR_CatalogPlanVersionCapabilityValues_Immutable");
             t.HasCheckConstraint("CK_CatalogPlanVersionCapabilityValues_ExactlyOne",
-                "(CASE WHEN [BooleanValue] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [IntegerValue] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [ModeSetJson] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [IsUnlimited] = 1 THEN 1 ELSE 0 END) = 1");
+                IdentityRelationalSql.For(b, "(CASE WHEN [BooleanValue] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [IntegerValue] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [ModeSetJson] IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN [IsUnlimited] = 1 THEN 1 ELSE 0 END) = 1"));
             t.HasCheckConstraint("CK_CatalogPlanVersionCapabilityValues_NonNegative",
-                "[IntegerValue] IS NULL OR [IntegerValue] >= 0");
+                IdentityRelationalSql.For(b, "[IntegerValue] IS NULL OR [IntegerValue] >= 0"));
         });
         b.Property(x => x.ModeSetJson).HasMaxLength(2000);
         b.HasIndex(x => new { x.PlanVersionId, x.CapabilityDefinitionId }).IsUnique();
@@ -132,9 +132,9 @@ internal sealed class CatalogPlanPriceOfferConfiguration
         b.ToTable("CatalogPlanPriceOffers", t =>
         {
             t.HasTrigger("TR_CatalogPlanPriceOffers_Immutable");
-            t.HasCheckConstraint("CK_CatalogPlanPriceOffers_Amount", "[Amount] >= 0");
+            t.HasCheckConstraint("CK_CatalogPlanPriceOffers_Amount", IdentityRelationalSql.For(b, "[Amount] >= 0"));
             t.HasCheckConstraint("CK_CatalogPlanPriceOffers_Dates",
-                "[SaleEndsAtUtc] IS NULL OR [SaleStartsAtUtc] IS NULL OR [SaleEndsAtUtc] > [SaleStartsAtUtc]");
+                IdentityRelationalSql.For(b, "[SaleEndsAtUtc] IS NULL OR [SaleStartsAtUtc] IS NULL OR [SaleEndsAtUtc] > [SaleStartsAtUtc]"));
         });
         b.Property(x => x.BillingCycle).HasMaxLength(24).IsRequired();
         b.Property(x => x.Currency).HasMaxLength(3).IsRequired();
@@ -155,9 +155,9 @@ internal sealed class CatalogPlanDisplayItemConfiguration
         {
             t.HasTrigger("TR_CatalogPlanDisplayItems_Immutable");
             t.HasCheckConstraint("CK_CatalogPlanDisplayItems_Kind",
-                "[Kind] IN ('Module','Capability','Benefit')");
+                IdentityRelationalSql.For(b, "[Kind] IN ('Module','Capability','Benefit')"));
             t.HasCheckConstraint("CK_CatalogPlanDisplayItems_Owner",
-                "([Kind] = 'Module' AND [ModuleId] IS NOT NULL AND [CapabilityDefinitionId] IS NULL) OR ([Kind] = 'Capability' AND [CapabilityDefinitionId] IS NOT NULL AND [ModuleId] IS NULL) OR ([Kind] = 'Benefit' AND [ModuleId] IS NULL AND [CapabilityDefinitionId] IS NULL)");
+                IdentityRelationalSql.For(b, "([Kind] = 'Module' AND [ModuleId] IS NOT NULL AND [CapabilityDefinitionId] IS NULL) OR ([Kind] = 'Capability' AND [CapabilityDefinitionId] IS NOT NULL AND [ModuleId] IS NULL) OR ([Kind] = 'Benefit' AND [ModuleId] IS NULL AND [CapabilityDefinitionId] IS NULL)"));
         });
         b.Property(x => x.Kind).HasMaxLength(20).IsRequired();
         b.Property(x => x.Title).HasMaxLength(200).IsRequired();
