@@ -1,4 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- Preserve the original Foundation friend assembly for testing internal write guards. -->
+    <InternalsVisibleTo Include="Shinera.Identity.SqlServerTests" />
+  </ItemGroup>
 
   
 
