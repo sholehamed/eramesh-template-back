@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Modules.System.Bff;
 using Modules.System.Bff.Security;
+using Web.Shared.Util;
 
 namespace Server.Bff;
 
@@ -29,10 +30,7 @@ public sealed class BffTenantWorkspaceCookieBridgeMiddleware
         RequestDelegate next, IConfiguration configuration)
     {
         _next = next;
-        var backendPrefix = (configuration["BackendPrefix"] ?? "api/").Trim('/');
-        if (string.IsNullOrWhiteSpace(backendPrefix))
-            throw new InvalidOperationException("BackendPrefix must be configured.");
-        _tenantWorkspacePrefix = new PathString("/" + backendPrefix + "/tenant/workspace");
+        _tenantWorkspacePrefix = new PathString("/" + ApiRoutePrefix.Resolve(configuration) + "tenant/workspace");
     }
 
     public async Task InvokeAsync(

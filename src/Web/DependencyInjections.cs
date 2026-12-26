@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.HttpOverrides;
+using Web.Shared.Util;
 using Modules.System.FileStorage;
 using Modules.System.Bff;
 using Server.Bff;
@@ -13,6 +14,9 @@ namespace Server
     {
         public static void RegisterServices(this WebApplicationBuilder builder)
         {
+            // Validate route contract before registering services or initializing storage.
+            _ = ApiRoutePrefix.Resolve(builder.Configuration);
+
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
             builder.Services.AddOpenApi();

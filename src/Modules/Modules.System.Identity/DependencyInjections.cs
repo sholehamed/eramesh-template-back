@@ -19,6 +19,7 @@ using Modules.System.Identity.Web.Util;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation.AspNetCore;
 using System.Reflection;
+using Web.Shared.Util;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Modules.System.Identity.Web.Endpoints;
@@ -326,10 +327,11 @@ namespace Modules.System.Identity
             //app.UseMiddleware<PermissionMiddleware>();
             app.UseMiddleware<TenantResolutionMiddleware>();
             app.UseRateLimiter();
-            PublicSignup.Map(app, configuration["BackendPrefix"] ?? "api/");
-            PublicPlans.Map(app, configuration["BackendPrefix"] ?? "api/");
-            TenantWorkspace.Map(app, configuration["BackendPrefix"] ?? "api/");
-            app.MapEndpoints($"{configuration["BackendPrefix"]}System");
+            var apiPrefix = ApiRoutePrefix.Resolve(configuration);
+            PublicSignup.Map(app, apiPrefix);
+            PublicPlans.Map(app, apiPrefix);
+            TenantWorkspace.Map(app, apiPrefix);
+            app.MapEndpoints($"{apiPrefix}System");
 
             return app;
         }
