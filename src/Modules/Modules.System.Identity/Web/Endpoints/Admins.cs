@@ -19,6 +19,7 @@ public class Admins : EndpointGroupBase
     {
         app.MapGroup(this).RequireAuthorization("SystemAdministrator")
 
+            .MapGet(GetGrantAudit, "grant-audit", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.GRANT-AUDIT", "admins", "ADMINS.AUDIT-READ", "Read platform grant audit"))
             .MapPost(AdminPagedList, "pagedList", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.PAGED", "admins", "ADMINS.READ", "AdminPagedList"))
             .MapGet(UserGetById, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.DETAIL", "admins", "ADMINS.READ", "UserGetById"))
             .MapGet(IsUsernameTaken, "isUserNameTaken", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.USERNAME-CHECK", "admins", "ADMINS.READ", "IsUsernameTaken"))
@@ -159,6 +160,16 @@ public class Admins : EndpointGroupBase
 
     // Both routes inherit SystemAdministrator and the service independently
     // revalidates the live actor/target state before changing a grant.
+    public async Task<Results<Ok<PagedList<PlatformGrantAuditReader.Entry>>, ForbidHttpResult, BadRequest>> GetGrantAudit(
+        HttpContext http, IdentityDbContext db, AuthorizedPlatformMasterWrite gateway,
+        int pageNumber, int pageSize, string? search, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try { return TypedResults.Ok(await PlatformGrantAuditReader.ReadAsync(db, gateway, http.User, pageNumber, pageSize, search, ct)); }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+        catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
+    }
+
     public async Task<IResult> GetPlatformUserRoles(HttpContext http, IdentityDbContext db,
         AuthorizedPlatformMasterWrite gateway, Guid id, int pageNumber, int pageSize,
         string? search, CancellationToken ct)

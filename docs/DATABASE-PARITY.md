@@ -228,3 +228,6 @@ Provider-neutral EF bounded membership projection in the existing live Master tr
 
 ### F06.02 — System group role catalog and assignment scope
 One provider-neutral EF read projection and existing serializable, audit-bound GroupRole writer for both engines. Enforce System-role scope on writer and projection; old wrong-scope links are not silently migrated. Shared real provider fixture exercises actual mutations and exact ledger count, foreign/reserved/self/ineligible and pagination denial. No migrations, package changes or provider-specific SQL addition. Pending exact-head CI and deployment E2E.
+
+### F06.02 — Platform grant ledger read parity
+Existing SQL-owned ledger; fixed SQL Server / PostgreSQL count and bounded page commands in IdentityAuditSql, typed GUID/string/int parameters and redacted tracing, explicit Master scope plus live actor in one Serializable transaction. UTC, textual GUID tie-breaker, null/false/true preserved. Shared real provider fixture verifies actual grant events and synthetic foreign scope exclusion, no changes to ledger DDL or writes. CI pending, no deployment certification.
