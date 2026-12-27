@@ -191,7 +191,13 @@ public sealed class ProviderContractTests
             Task<int> Insert(string table, Dictionary<string, object> values)
             {
                 var parameters = new DynamicParameters();
-                foreach (var (key, value) in values) parameters.Add(key, value);
+                foreach (var (key, value) in values)
+                {
+                    if (value is byte[] bytes)
+                        parameters.Add(key, bytes, System.Data.DbType.Binary, size: bytes.Length);
+                    else
+                        parameters.Add(key, value);
+                }
                 return connection.ExecuteAsync(
                     $"INSERT INTO {Q(table)} ({string.Join(", ", values.Keys.Select(Q))}) " +
                     $"VALUES ({string.Join(", ", values.Keys.Select(k => "@" + k))})", parameters);
@@ -240,7 +246,10 @@ public sealed class ProviderContractTests
             await Reject(() => Insert(invitation, invalidInvite), "23514", 547);
             invalidInvite["ExpiresAtUtc"] = now.AddHours(1);
             invalidInvite["RecipientEmailHash"] = new byte[33];
-            await Reject(() => Insert(invitation, invalidInvite), "23514", 8152, 2628);
+            await Reject(() => Insert(invitation, invalidInvite), "23514", 547);
+            invalidInvite["RecipientEmailHash"] = new byte[32];
+            invalidInvite["TokenHash"] = new byte[33];
+            await Reject(() => Insert(invitation, invalidInvite), "23514", 547);
             await AssertSingleUse(invitation, inviteId);
 
             foreach (var (credentialTable, challengeTable, tenantScoped) in new[]
@@ -279,10 +288,10 @@ public sealed class ProviderContractTests
                 await Reject(() => Insert(challengeTable, invalidChallenge), "23514", 547);
                 invalidChallenge["ExpiresAtUtc"] = now.AddHours(1);
                 invalidChallenge["TokenHash"] = new byte[33];
-                await Reject(() => Insert(challengeTable, invalidChallenge), "23514", 8152, 2628);
+                await Reject(() => Insert(challengeTable, invalidChallenge), "23514", 547);
                 await Reject(() => connection.ExecuteAsync(
                     $"DELETE FROM {Q(credentialTable)} WHERE {Q("Id")} = @id", new { id = credentialId }),
-                    "23503", 547);
+                    "23001", 547); // PostgreSQL ON DELETE RESTRICT, not NO ACTION.
 
                 await AssertSingleUse(challengeTable, challengeId);
                 await AssertSingleUse(credentialTable, credentialId);
