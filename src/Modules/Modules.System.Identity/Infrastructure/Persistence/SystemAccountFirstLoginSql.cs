@@ -57,6 +57,23 @@ internal static class SystemAccountFirstLoginSql
         _ => false
     };
 
+    // A suspended previously activated account must use the dedicated lifecycle
+    // workflow, not initial credential issuance (which is not password reset).
+    internal static async Task<bool> HasActivatedAsync(IdentityDbContext db, Guid target, CancellationToken ct)
+    {
+        await using var cmd = Command(db,
+            """
+            SELECT CAST(COUNT(*) AS int) FROM [dbo].[SystemAccountLifecycleAuditEntries]
+            WHERE [TargetUserId]=@target AND [Action]='temp_activated'
+            """,
+            """
+            SELECT CAST(COUNT(*) AS int) FROM "SystemAccountLifecycleAuditEntries"
+            WHERE "TargetUserId"=@target AND "Action"='temp_activated'
+            """);
+        Id(cmd, "@target", target);
+        return Convert.ToInt32(await SourceOwnedSqlTrace.ExecuteScalarAsync(cmd, ct)) > 0;
+    }
+
     public static async Task AuditAsync(IdentityDbContext db, Guid actor, Guid target, string action, CancellationToken ct)
     {
         await using var cmd = Command(db,

@@ -13,7 +13,7 @@ namespace Modules.System.Identity.Application.Features.Users.Queries
     {
         public async Task<PagedList<UserPagedListDto>> Handle(AdminPagedListQuery request, CancellationToken cancellationToken)
         {
-            var _list = dbContext.Users.AsNoTracking().Where(x=>x.UserType==UserType.System);
+            var _list = dbContext.Users.AsNoTracking().Where(x=>x.UserType == UserType.System && x.TenantId == null);
             var res = await request.ToPaging(_list, mapper);
             return res;
         }
