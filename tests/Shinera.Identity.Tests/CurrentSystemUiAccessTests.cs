@@ -205,11 +205,11 @@ public sealed class CurrentSystemUiAccessTests
         var snapshot = await service.GetSnapshotAsync(Principal(user));
         Assert.NotNull(snapshot);
         Assert.Equal(2, snapshot.SchemaVersion);
-        Assert.Equal(86, snapshot.Entries.Count);
-        Assert.Equal(50, snapshot.Entries.Count(x => x.Type == "PAGE"));
+        Assert.Equal(87, snapshot.Entries.Count);
+        Assert.Equal(51, snapshot.Entries.Count(x => x.Type == "PAGE"));
         Assert.Equal(36, snapshot.Entries.Count(x => x.Type == "ACTION"));
         Assert.All(snapshot.Entries, x => Assert.False(x.Allowed));
-        Assert.Equal(86, snapshot.Entries.Select(x => x.Key)
+        Assert.Equal(87, snapshot.Entries.Select(x => x.Key)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count());
         // Control Tower adds the 15th System root and must remain denied
         // to an account without the corresponding PAGE permission.

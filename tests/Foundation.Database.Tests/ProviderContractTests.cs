@@ -1938,6 +1938,33 @@ public sealed class ProviderContractTests
             Assert.Equal(2, await connection.QuerySingleAsync<int>(
                 $"SELECT CAST(COUNT(*) AS int) FROM {grantLedger} WHERE {Q("TargetId")}=@groupId AND {Q("RelatedId")}=@roleId AND {Q("Kind")}='GroupRole'", new { groupId = group.Id, roleId = operatorRole.Id }));
 
+            // Read only persisted Master grant audit events, not current assignments.
+            // A deliberately foreign ledger row is a negative scope fixture.
+            var foreignAuditId = Guid.NewGuid();
+            await connection.ExecuteAsync(
+                $"INSERT INTO {grantLedger} ({Q("Id")}, {Q("TenantId")}, {Q("ActorUserId")}, {Q("Kind")}, {Q("TargetId")}, {Q("RelatedId")}, {Q("Action")}) VALUES (@id,@tenant,@actor,'UserPermission',@target,@related,'allow')",
+                new { id = foreignAuditId, tenant = other.Id, actor = admin.Id, target = account.Id, related = directPermission.Id });
+            var firstAudit = await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 2, null);
+            var secondAudit = await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 2, 2, null);
+            Assert.Equal(9, firstAudit.TotalCount);
+            Assert.Equal(5, firstAudit.TotalPages);
+            Assert.Equal(2, firstAudit.Data.Count);
+            Assert.Empty(firstAudit.Data.Select(x => x.Id).Intersect(secondAudit.Data.Select(x => x.Id)));
+            var permissionAudit = await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 10, "USERPERMISSION");
+            Assert.Equal(3, permissionAudit.TotalCount);
+            Assert.All(permissionAudit.Data, x => Assert.Equal(admin.Id, x.ActorUserId));
+            Assert.Contains(permissionAudit.Data, x => x.Action == "allow" && x.CurrentGrant == true);
+            Assert.Contains(permissionAudit.Data, x => x.Action == "deny" && x.CurrentGrant == false);
+            Assert.Contains(permissionAudit.Data, x => x.Action == "clear" && x.CurrentGrant == null);
+            Assert.All(permissionAudit.Data, x => Assert.Equal(DateTimeKind.Utc, x.OccurredAtUtc.Kind));
+            Assert.Empty((await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 10, foreignAuditId.ToString())).Data);
+            Assert.Equal(2, (await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 10, operatorRole.Id.ToString())).Data.Count(x => x.Kind == "GroupRole"));
+            Assert.Empty((await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 20, 10, null)).Data);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 101, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformGrantAuditReader.ReadAsync(db, gateway, new ClaimsPrincipal(), 1, 10, null));
+
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
             Assert.False(Assert.Single((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 10, rollback.UserName)).Data).CanAssign);

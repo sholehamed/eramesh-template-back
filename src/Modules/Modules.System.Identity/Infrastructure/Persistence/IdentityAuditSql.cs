@@ -104,6 +104,62 @@ internal static class IdentityAuditSql
         return cmd;
     }
 
+    // Only fixed SQL fragments; the term and subject are always typed parameters.
+    public static DbCommand PlatformGrantReadCommand(IdentityDbContext db, Guid master,
+        string term, Guid? subject, bool countOnly, int skip, int take)
+    {
+        if (!Supports(db)) throw new NotSupportedException("Unsupported Identity audit provider.");
+        var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction()
+            ?? throw new InvalidOperationException("Grant audit read requires the caller transaction.");
+        if (db.Database.IsNpgsql())
+        {
+            cmd.CommandText = (countOnly ? "SELECT COUNT(*)" : """
+                SELECT "Id", "ActorUserId", "Kind", "TargetId", "RelatedId", "Action",
+                       "PreviousGrant", "CurrentGrant", "OccurredAtUtc"
+                """) + """
+
+                FROM "PlatformGrantAuditEntries"
+                WHERE "TenantId" = @master AND
+                  (@term = '' OR (@subject IS NOT NULL AND
+                    ("Id" = @subject OR "ActorUserId" = @subject OR "TargetId" = @subject OR "RelatedId" = @subject))
+                    OR (@subject IS NULL AND (strpos(lower("Kind"), @term) > 0 OR strpos(lower("Action"), @term) > 0)))
+                """ + (countOnly ? "" : """
+
+                ORDER BY "OccurredAtUtc" DESC, CAST("Id" AS text) COLLATE "C" DESC
+                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY
+                """);
+        }
+        else
+        {
+            cmd.CommandText = (countOnly ? "SELECT COUNT_BIG(*)" : """
+                SELECT [Id], [ActorUserId], [Kind], [TargetId], [RelatedId], [Action],
+                       [PreviousGrant], [CurrentGrant], [OccurredAtUtc]
+                """) + """
+
+                FROM [dbo].[PlatformGrantAuditEntries]
+                WHERE [TenantId] = @master AND
+                  (@term = N'' OR (@subject IS NOT NULL AND
+                    ([Id] = @subject OR [ActorUserId] = @subject OR [TargetId] = @subject OR [RelatedId] = @subject))
+                    OR (@subject IS NULL AND (CHARINDEX(@term, LOWER([Kind]) COLLATE Latin1_General_100_BIN2) > 0
+                      OR CHARINDEX(@term, LOWER([Action]) COLLATE Latin1_General_100_BIN2) > 0)))
+                """ + (countOnly ? "" : """
+
+                ORDER BY [OccurredAtUtc] DESC, LOWER(CONVERT(char(36), [Id])) COLLATE Latin1_General_100_BIN2 DESC
+                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY
+                """);
+        }
+        ProviderDbCommand.AddParameter(cmd, "@master", DbType.Guid, master);
+        ProviderDbCommand.AddParameter(cmd, "@term", DbType.String, term, 100);
+        ProviderDbCommand.AddParameter(cmd, "@subject", DbType.Guid, (object?)subject ?? DBNull.Value);
+        if (!countOnly)
+        {
+            ProviderDbCommand.AddParameter(cmd, "@skip", DbType.Int32, skip);
+            ProviderDbCommand.AddParameter(cmd, "@take", DbType.Int32, take);
+        }
+        return cmd;
+    }
+
     // Text GUID ordering is a stable cross-provider tie breaker (native SQL
     // Server uniqueidentifier sort order differs from PostgreSQL uuid).
     private static string SqlServer(Query query) => query switch
