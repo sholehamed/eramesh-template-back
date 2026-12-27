@@ -16,7 +16,7 @@ namespace Modules.System.Identity.Application.Features.ApiResources.Commands
 
         public async Task Handle(ApiResourceSyncCommand command, CancellationToken cancellationToken)
         {
-            await _service.SyncMinimalApiResourcesAsync(command.ResourceId);
+            await _service.SyncMinimalApiResourcesAsync(command.ResourceId, cancellationToken);
         }
     }
 }

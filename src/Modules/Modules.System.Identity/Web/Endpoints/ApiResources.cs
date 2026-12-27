@@ -33,9 +33,16 @@ namespace Modules.System.Identity.Web.Endpoints
             return TypedResults.Ok(await sender.Query(parameter, cancellationToken));
         }
 
-        public async Task ApiResourceSync(IDispatcher sender,Guid resourceId)
+        public async Task<Results<NoContent, NotFound, BadRequest>> ApiResourceSync(
+            IDispatcher sender, Guid resourceId, CancellationToken cancellationToken)
         {
-            await sender.Send(new ApiResourceSyncCommand(resourceId));
+            if (resourceId == Guid.Empty) return TypedResults.BadRequest();
+            try
+            {
+                await sender.Send(new ApiResourceSyncCommand(resourceId), cancellationToken);
+                return TypedResults.NoContent();
+            }
+            catch (KeyNotFoundException) { return TypedResults.NotFound(); }
         }
         public async Task ApiResourceChangeState(IDispatcher sender, Guid id)
         {

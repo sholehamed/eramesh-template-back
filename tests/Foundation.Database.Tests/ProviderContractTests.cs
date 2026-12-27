@@ -2167,6 +2167,34 @@ public sealed class ProviderContractTests
             ui.IsActive = false;
             await db.SaveChangesAsync();
             Assert.False(await Allowed("system.roles.create"));
+
+            // Legacy sync must not create aliases for Registry-owned endpoints.
+            var resource = await db.Resources.SingleAsync(x => x.Code == "roles");
+            Microsoft.AspNetCore.Routing.RouteEndpoint Endpoint(string route, bool registered)
+            {
+                var builder = new Microsoft.AspNetCore.Routing.RouteEndpointBuilder(_ => Task.CompletedTask,
+                    Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse(route), 0);
+                builder.Metadata.Add(new Microsoft.AspNetCore.Http.TagsAttribute("roles"));
+                builder.Metadata.Add(new Microsoft.AspNetCore.Routing.HttpMethodMetadata(["GET"]));
+                if (registered) builder.Metadata.Add(new FeatureEndpointMetadata(
+                    "SYSTEM.ROLES.DETAIL", "roles", "ROLES.READ", "Detail"));
+                return (Microsoft.AspNetCore.Routing.RouteEndpoint)builder.Build();
+            }
+            var legacySync = new global::Modules.System.Identity.Application.Features.ApiResources.Services.ApiResourceSyncService(
+                new Microsoft.AspNetCore.Routing.DefaultEndpointDataSource([
+                    Endpoint("/api/system/roles/{id}", true), Endpoint("/api/custom/roles", false)
+                ]), db);
+            await legacySync.SyncMinimalApiResourcesAsync(resource.Id);
+            var custom = Assert.Single(await db.ApiResources.Where(x => x.ResourceId == resource.Id).ToListAsync());
+            Assert.Equal("CUSTOM.ROLES.GET", custom.Key);
+            custom.IsActive = false;
+            custom.IsDeprecated = true;
+            await db.SaveChangesAsync();
+            await legacySync.SyncMinimalApiResourcesAsync(resource.Id);
+            var persisted = Assert.Single(await db.ApiResources.AsNoTracking().Where(x => x.ResourceId == resource.Id).ToListAsync());
+            Assert.False(persisted.IsActive);
+            Assert.True(persisted.IsDeprecated);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => legacySync.SyncMinimalApiResourcesAsync(Guid.NewGuid()));
         }
         finally
         {
