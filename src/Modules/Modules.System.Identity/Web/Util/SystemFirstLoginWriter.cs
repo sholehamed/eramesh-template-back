@@ -104,12 +104,8 @@ public static class SystemFirstLoginWriter
     }
 
     private static Task AuditAsync(IdentityDbContext db,
-        Guid actorId, Guid targetId, string action, CancellationToken ct)
-        => db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[SystemAccountLifecycleAuditEntries]
-                ([Id],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc])
-            VALUES ({Guid.NewGuid()},{actorId},{targetId},{action},SYSUTCDATETIME())
-            """, ct);
+        Guid actorId, Guid targetId, string action, CancellationToken ct) =>
+        SystemAccountFirstLoginSql.AuditAsync(db, actorId, targetId, action, ct);
 
     /// <summary>
     /// Only an active live Master SuperAdmin can generate a one-time password
@@ -121,7 +117,7 @@ public static class SystemFirstLoginWriter
         IPasswordHasher<User> hasher, ClaimsPrincipal actor, Guid targetId,
         bool enabled, CancellationToken ct = default)
     {
-        if (!enabled || !db.Database.IsSqlServer() || targetId == Guid.Empty ||
+        if (!enabled || !SystemAccountFirstLoginSql.Supports(db) || targetId == Guid.Empty ||
             !Guid.TryParse(actor.FindFirstValue(OpenIddictConstants.Claims.Subject), out var actorId) ||
             actorId == targetId)
             throw new UnauthorizedAccessException("System first-login issuance is not authorized.");
@@ -143,25 +139,9 @@ public static class SystemFirstLoginWriter
             var secret = GeneratePassword();
             var passwordHash = hasher.HashPassword(target, secret);
 
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[SystemAccountTemporaryCredentials]
-                SET [RevokedAtUtc]={now}
-                WHERE [TargetUserId]={targetId} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[SystemAccountFirstLoginChallenges]
-                SET [RevokedAtUtc]={now}
-                WHERE [TargetUserId]={targetId} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[SystemAccountTemporaryCredentials]
-                    ([Id],[TargetUserId],[IssuedByUserId],[PasswordHash],
-                     [CreatedAtUtc],[ExpiresAtUtc],[FailedAttempts])
-                VALUES ({Guid.NewGuid()},{targetId},{actorId},{passwordHash},
-                        {now},{expires},{0})
-                """, ct);
+            await SystemAccountFirstLoginSql.RevokeTemporaryCredentialsAsync(db, targetId, now, ct);
+            await SystemAccountFirstLoginSql.RevokeFirstLoginChallengesAsync(db, targetId, now, ct);
+            await SystemAccountFirstLoginSql.InsertTemporaryCredentialAsync(db, targetId, actorId, passwordHash, now, expires, ct);
             await AuditAsync(db, actorId, targetId, "temp_issued", ct);
             await tx.CommitAsync(ct);
             return new IssueResult(secret, expires);
@@ -197,75 +177,57 @@ public static class SystemFirstLoginWriter
         IdentityDbContext db, IPasswordHasher<User> hasher,
         StartRequest? request, CancellationToken ct = default)
     {
-        if (!db.Database.IsSqlServer() || request is null ||
+        if (!SystemAccountFirstLoginSql.Supports(db) || request is null ||
             request.UserName is not { Length: >= 3 and <= 100 } rawName ||
             !Username.IsMatch(rawName.Trim()) ||
             !LooksLikeIssuedPassword(request.TemporaryPassword))
             throw new SystemFirstLoginValidationException();
 
         var normalized = rawName.Trim().ToUpperInvariant();
-        var result = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        StartResult? result;
+        try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable, ct);
-            if (!await db.Tenants.AsNoTracking().AnyAsync(x =>
-                    x.Id == DefaultSeedData.MasterTenant.Id && x.IsActive, ct))
-                return (StartResult?)null;
-            var user = await db.Users.SingleOrDefaultAsync(u =>
-                u.UserType == UserType.System && u.TenantId == null &&
-                u.NormalizedUserName == normalized && !u.IsActive, ct);
-            if (user is null || await HasAnyGrantsAsync(db, user.Id, ct))
-                return (StartResult?)null;
-
-            var rows = await db.Database.SqlQueryRaw<TemporaryCredentialRow>(
-                """
-                SELECT TOP(1) [Id],[TargetUserId],[PasswordHash],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc],[FailedAttempts]
-                FROM [dbo].[SystemAccountTemporaryCredentials] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [TargetUserId]={0}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                ORDER BY [CreatedAtUtc] DESC
-                """, user.Id).ToArrayAsync(ct);
-            var credential = rows.SingleOrDefault();
-            var now = DateTime.UtcNow;
-            if (credential is null || credential.ExpiresAtUtc <= now ||
-                credential.FailedAttempts >= 5)
-                return (StartResult?)null;
-
-            if (hasher.VerifyHashedPassword(
-                    user, credential.PasswordHash, request.TemporaryPassword!) ==
-                PasswordVerificationResult.Failed)
+            result = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
-                // A wrong guess is durable even though proof issuance failed.
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE [dbo].[SystemAccountTemporaryCredentials]
-                    SET [FailedAttempts]=[FailedAttempts]+1
-                    WHERE [Id]={credential.Id}
-                    """, ct);
-                await tx.CommitAsync(ct);
-                return (StartResult?)null;
-            }
+                await using var tx = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable, ct);
+                if (!await db.Tenants.AsNoTracking().AnyAsync(x =>
+                        x.Id == DefaultSeedData.MasterTenant.Id && x.IsActive, ct))
+                    return (StartResult?)null;
+                var user = await db.Users.SingleOrDefaultAsync(u =>
+                    u.UserType == UserType.System && u.TenantId == null &&
+                    u.NormalizedUserName == normalized && !u.IsActive, ct);
+                if (user is null || await HasAnyGrantsAsync(db, user.Id, ct))
+                    return (StartResult?)null;
 
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[SystemAccountFirstLoginChallenges]
-                SET [RevokedAtUtc]={now}
-                WHERE [TargetUserId]={user.Id} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL
-                """, ct);
-            var challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            var tokenHash = SHA256.HashData(Convert.FromHexString(challenge));
-            var expiry = now.AddMinutes(10);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[SystemAccountFirstLoginChallenges]
-                    ([Id],[TargetUserId],[TemporaryCredentialId],[TokenHash],
-                     [CreatedAtUtc],[ExpiresAtUtc])
-                VALUES ({Guid.NewGuid()},{user.Id},{credential.Id},{tokenHash},
-                    {now},{expiry})
-                """, ct);
-            await AuditAsync(db, user.Id, user.Id, "temp_verified", ct);
-            await tx.CommitAsync(ct);
-            return new StartResult(challenge, expiry);
-        });
+                var credential = await SystemAccountFirstLoginSql.LockCurrentCredentialAsync(db, user.Id, ct);
+                var now = DateTime.UtcNow;
+                if (credential is null || credential.ExpiresAtUtc <= now ||
+                    credential.FailedAttempts >= 5)
+                    return (StartResult?)null;
+
+                if (hasher.VerifyHashedPassword(
+                        user, credential.PasswordHash, request.TemporaryPassword!) ==
+                    PasswordVerificationResult.Failed)
+                {
+                    // A wrong guess is durable even though proof issuance failed.
+                    if (await SystemAccountFirstLoginSql.RecordFailedAttemptAsync(db, credential.Id, now, ct) != 1)
+                        throw new SystemFirstLoginValidationException();
+                    await tx.CommitAsync(ct);
+                    return (StartResult?)null;
+                }
+
+                await SystemAccountFirstLoginSql.RevokeFirstLoginChallengesAsync(db, user.Id, now, ct);
+                var challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                var tokenHash = SHA256.HashData(Convert.FromHexString(challenge));
+                var expiry = now.AddMinutes(10);
+                await SystemAccountFirstLoginSql.InsertFirstLoginChallengeAsync(db, user.Id, credential.Id, tokenHash, now, expiry, ct);
+                await AuditAsync(db, user.Id, user.Id, "temp_verified", ct);
+                await tx.CommitAsync(ct);
+                return new StartResult(challenge, expiry);
+            });
+        }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e)) { throw new SystemFirstLoginValidationException(); }
         return result ?? throw new SystemFirstLoginValidationException();
     }
 
@@ -273,7 +235,7 @@ public static class SystemFirstLoginWriter
         IdentityDbContext db, IPasswordHasher<User> hasher,
         CompleteRequest? request, CancellationToken ct = default)
     {
-        if (!db.Database.IsSqlServer() || request is null ||
+        if (!SystemAccountFirstLoginSql.Supports(db) || request is null ||
             request.Challenge is not { Length: 64 } rawChallenge ||
             !HexChallenge.IsMatch(rawChallenge) ||
             request.NewPassword is not { Length: >= 15 and <= 128 } newPassword ||
@@ -281,81 +243,62 @@ public static class SystemFirstLoginWriter
             throw new SystemFirstLoginValidationException();
 
         var tokenHash = SHA256.HashData(Convert.FromHexString(rawChallenge));
-        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable, ct);
-            var now = DateTime.UtcNow;
-            var matches = await db.Database.SqlQueryRaw<ChallengeRow>(
-                """
-                SELECT [Id],[TargetUserId],[TemporaryCredentialId],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc]
-                FROM [dbo].[SystemAccountFirstLoginChallenges] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [TokenHash]={0}
-                """, tokenHash).ToArrayAsync(ct);
-            var challenge = matches.SingleOrDefault();
-            if (challenge is null || challenge.UsedAtUtc is not null ||
-                challenge.RevokedAtUtc is not null || challenge.ExpiresAtUtc <= now)
-                throw new SystemFirstLoginValidationException();
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable, ct);
+                var challenge = await SystemAccountFirstLoginSql.LockFirstLoginChallengeAsync(db, tokenHash, ct);
+                var now = DateTime.UtcNow;
+                if (challenge is null || challenge.UsedAtUtc is not null ||
+                    challenge.RevokedAtUtc is not null || challenge.ExpiresAtUtc <= now)
+                    throw new SystemFirstLoginValidationException();
 
-            var credentials = await db.Database.SqlQueryRaw<TemporaryCredentialRow>(
-                """
-                SELECT [Id],[TargetUserId],[PasswordHash],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc],[FailedAttempts]
-                FROM [dbo].[SystemAccountTemporaryCredentials] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [Id]={0}
-                """, challenge.TemporaryCredentialId).ToArrayAsync(ct);
-            var credential = credentials.SingleOrDefault();
-            if (credential is null || credential.TargetUserId != challenge.TargetUserId ||
-                credential.UsedAtUtc is not null || credential.RevokedAtUtc is not null ||
-                credential.ExpiresAtUtc <= now || credential.FailedAttempts >= 5)
-                throw new SystemFirstLoginValidationException();
+                var credential = await SystemAccountFirstLoginSql.LockCredentialAsync(db, challenge.TemporaryCredentialId, ct);
+                now = DateTime.UtcNow;
+                if (challenge.ExpiresAtUtc <= now || credential is null || credential.TargetUserId != challenge.TargetUserId ||
+                    credential.UsedAtUtc is not null || credential.RevokedAtUtc is not null ||
+                    credential.ExpiresAtUtc <= now || credential.FailedAttempts >= 5)
+                    throw new SystemFirstLoginValidationException();
 
-            var user = await db.Users.SingleOrDefaultAsync(u =>
-                u.Id == challenge.TargetUserId && u.TenantId == null &&
-                u.UserType == UserType.System && !u.IsActive, ct);
-            if (user is null || await HasAnyGrantsAsync(db, user.Id, ct) ||
-                !await db.Tenants.AsNoTracking().AnyAsync(t =>
-                    t.Id == DefaultSeedData.MasterTenant.Id && t.IsActive, ct))
-                throw new SystemFirstLoginValidationException();
+                var user = await db.Users.SingleOrDefaultAsync(u =>
+                    u.Id == challenge.TargetUserId && u.TenantId == null &&
+                    u.UserType == UserType.System && !u.IsActive, ct);
+                if (user is null || await HasAnyGrantsAsync(db, user.Id, ct) ||
+                    !await db.Tenants.AsNoTracking().AnyAsync(t =>
+                        t.Id == DefaultSeedData.MasterTenant.Id && t.IsActive, ct))
+                    throw new SystemFirstLoginValidationException();
 
-            if (newPassword.Contains(user.UserName, StringComparison.OrdinalIgnoreCase) ||
-                hasher.VerifyHashedPassword(user, credential.PasswordHash, newPassword) !=
-                    PasswordVerificationResult.Failed ||
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "password123456789", "123456789012345", "qwerty123456789" }
-                    .Contains(newPassword))
-                throw new SystemFirstLoginValidationException();
+                if (newPassword.Contains(user.UserName, StringComparison.OrdinalIgnoreCase) ||
+                    hasher.VerifyHashedPassword(user, credential.PasswordHash, newPassword) !=
+                        PasswordVerificationResult.Failed ||
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                        { "password123456789", "123456789012345", "qwerty123456789" }
+                        .Contains(newPassword))
+                    throw new SystemFirstLoginValidationException();
 
-            user.PasswordHash = hasher.HashPassword(user, newPassword);
-            user.IsActive = true;
-            user.SecurityStamp = Guid.NewGuid().ToString("N");
-            user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
-            user.IsLockedOut = false;
-            user.LockoutEndUtc = null;
-            user.AccessFailedCount = 0;
-            user.LastModifiedAt = now;
-            await db.SaveChangesAsync(ct);
+                user.PasswordHash = hasher.HashPassword(user, newPassword);
+                user.IsActive = true;
+                user.SecurityStamp = Guid.NewGuid().ToString("N");
+                user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
+                user.IsLockedOut = false;
+                user.LockoutEndUtc = null;
+                user.AccessFailedCount = 0;
+                user.LastModifiedAt = now;
+                await db.SaveChangesAsync(ct);
 
-            var consumed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[SystemAccountFirstLoginChallenges]
-                SET [UsedAtUtc]={now}
-                WHERE [Id]={challenge.Id} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL AND [ExpiresAtUtc]>{now}
-                """, ct);
-            var used = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[SystemAccountTemporaryCredentials]
-                SET [UsedAtUtc]={now}
-                WHERE [Id]={credential.Id} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL AND [ExpiresAtUtc]>{now}
-                """, ct);
-            if (consumed != 1 || used != 1)
-                throw new SystemFirstLoginValidationException();
+                var consumed = await SystemAccountFirstLoginSql.ConsumeFirstLoginChallengeAsync(db, challenge.Id, now, ct);
+                var used = await SystemAccountFirstLoginSql.ConsumeTemporaryCredentialAsync(db, credential.Id, now, ct);
+                if (consumed != 1 || used != 1)
+                    throw new SystemFirstLoginValidationException();
 
-            await AuditAsync(db, user.Id, user.Id, "temp_activated", ct);
-            await tx.CommitAsync(ct);
-            // No cookie, token or authorized session: caller must start a
-            // fresh normal login with the new permanent password.
-        });
+                await AuditAsync(db, user.Id, user.Id, "temp_activated", ct);
+                await tx.CommitAsync(ct);
+                // No cookie, token or authorized session: caller must start a
+                // fresh normal login with the new permanent password.
+            });
+        }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e)) { throw new SystemFirstLoginValidationException(); }
     }
 }
