@@ -11,6 +11,7 @@ namespace Modules.System.Identity.Application.Features.Roles.Commands
         public Guid StorageTenantId { get; set; }
         public Guid? RoleId { get; set; }
 
+        public List<Guid>? ExpectedCurrentPermissionIds { get; set; }
         public List<Guid> PermissionIds { get; set; } = new();
     }
     public sealed class UpdateRolePermissionsCommandHandler
@@ -60,9 +61,10 @@ namespace Modules.System.Identity.Application.Features.Roles.Commands
                 .Where(rolePermission => rolePermission.RoleId == request.RoleId && rolePermission.TenantId == request.StorageTenantId)
                 .ToListAsync(cancellationToken);
 
-            _context.RolePermissions.RemoveRange(existingRolePermissions);
+            _context.RolePermissions.RemoveRange(existingRolePermissions.Where(x => !validPermissionIds.Contains(x.PermissionId)));
 
-            var newRolePermissions = validPermissionIds.Select(permissionId =>
+            var existingIds = existingRolePermissions.Select(x => x.PermissionId).ToHashSet();
+            var newRolePermissions = validPermissionIds.Where(id => !existingIds.Contains(id)).Select(permissionId =>
                 new RolePermission(request.StorageTenantId, request.RoleId!.Value, permissionId));
 
             await _context.RolePermissions.AddRangeAsync(

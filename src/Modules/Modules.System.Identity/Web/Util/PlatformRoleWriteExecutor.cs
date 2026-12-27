@@ -26,11 +26,12 @@ public sealed class PlatformRoleWriteExecutor(
         Guid? targetRoleId = null,
         CancellationToken cancellationToken = default,
         string? newRoleName = null,
-        IReadOnlyCollection<Guid>? expectedPermissionIds = null)
+        IReadOnlyCollection<Guid>? expectedPermissionIds = null,
+        IReadOnlyCollection<Guid>? expectedCurrentPermissionIds = null)
     {
         if (operation != "roles.permissions.replace")
             return await ExecuteAuthorizedAsync(principal, operation, execute,
-                targetRoleId, cancellationToken, newRoleName, expectedPermissionIds);
+                targetRoleId, cancellationToken, newRoleName, expectedPermissionIds, expectedCurrentPermissionIds);
 
         // The entire unit (live administrator check, target validation,
         // association replacement and audit writes) is retried together.
@@ -40,7 +41,7 @@ public sealed class PlatformRoleWriteExecutor(
             await using var transaction = await database.Database.BeginTransactionAsync(
                 IsolationLevel.Serializable, cancellationToken);
             var result = await ExecuteAuthorizedAsync(principal, operation, execute,
-                targetRoleId, cancellationToken, newRoleName, expectedPermissionIds);
+                targetRoleId, cancellationToken, newRoleName, expectedPermissionIds, expectedCurrentPermissionIds);
             await transaction.CommitAsync(cancellationToken);
             return result;
         });
@@ -53,7 +54,8 @@ public sealed class PlatformRoleWriteExecutor(
         Guid? targetRoleId,
         CancellationToken cancellationToken,
         string? newRoleName,
-        IReadOnlyCollection<Guid>? expectedPermissionIds)
+        IReadOnlyCollection<Guid>? expectedPermissionIds,
+        IReadOnlyCollection<Guid>? expectedCurrentPermissionIds)
     {
         using var authorized = await gateway.BeginAsync(principal, targetRoleId, cancellationToken);
 
@@ -95,9 +97,18 @@ public sealed class PlatformRoleWriteExecutor(
 
                 var roleId = targetRoleId.Value;
                 var master = DefaultSeedData.MasterTenant.Id;
+                if (!await database.Roles.AsNoTracking().AnyAsync(x => x.Id == roleId &&
+                    x.TenantId == master && x.Scope == global::Modules.System.Identity.Domain.Entities.RoleScope.System,
+                    cancellationToken))
+                    throw new UnauthorizedAccessException("Role is outside the editable System scope.");
+
                 var previous = await database.RolePermissions.AsNoTracking()
                     .Where(x => x.TenantId == master && x.RoleId == roleId)
                     .Select(x => x.PermissionId).ToListAsync(cancellationToken);
+
+                if (expectedCurrentPermissionIds is not null &&
+                    !previous.ToHashSet().SetEquals(expectedCurrentPermissionIds))
+                    throw new PlatformRoleGrantConflictException();
 
                 var changedResult = await execute();
 
@@ -152,10 +163,13 @@ public sealed class PlatformRoleWriteExecutor(
         Guid? targetRoleId = null,
         CancellationToken cancellationToken = default,
         string? newRoleName = null,
-        IReadOnlyCollection<Guid>? expectedPermissionIds = null)
+        IReadOnlyCollection<Guid>? expectedPermissionIds = null,
+        IReadOnlyCollection<Guid>? expectedCurrentPermissionIds = null)
         => ExecuteAsync(principal, operation, async () =>
         {
             await execute();
             return true;
-        }, targetRoleId, cancellationToken, newRoleName, expectedPermissionIds);
+        }, targetRoleId, cancellationToken, newRoleName, expectedPermissionIds, expectedCurrentPermissionIds);
 }
+
+public sealed class PlatformRoleGrantConflictException : Exception;
