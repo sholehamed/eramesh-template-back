@@ -124,7 +124,7 @@ jobs:
           "$ef" database update --project "$project" --startup-project "$project" --context AppDbContext
           "$ef" database update --project "$project" --startup-project "$project" --context AppDbContext
           "$ef" migrations has-pending-model-changes --project "$project" --startup-project "$project" --context AppDbContext
-      - name: Scaffold and apply Identity PostgreSQL model migration candidate
+      - name: Apply committed Identity PostgreSQL migrations
         shell: bash
         env:
           Database__Provider: PostgreSql
@@ -134,23 +134,9 @@ jobs:
           set -euo pipefail
           ef="$RUNNER_TEMP/ef-tools/dotnet-ef"
           project="src/Modules/Modules.System.Identity.Migrations.PostgreSql/Modules.System.Identity.Migrations.PostgreSql.csproj"
-          "$ef" migrations add InitialIdentity --project "$project" --startup-project "$project" --context IdentityDbContext --output-dir Migrations
           "$ef" database update --project "$project" --startup-project "$project" --context IdentityDbContext
           "$ef" database update --project "$project" --startup-project "$project" --context IdentityDbContext
           "$ef" migrations has-pending-model-changes --project "$project" --startup-project "$project" --context IdentityDbContext
-          # Only generated schema source; no connection settings.
-          for file in "$(dirname "$project")"/Migrations/*.cs; do
-            echo "BEGIN MIGRATION CANDIDATE $file"
-            cat "$file"
-            echo "END MIGRATION CANDIDATE $file"
-          done
-      - name: Upload generated Identity migration candidate
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: identity-postgresql-migration-candidate
-          path: src/Modules/Modules.System.Identity.Migrations.PostgreSql/Migrations/*.cs
-          if-no-files-found: warn
       - name: Publish PostgreSQL test evidence
         if: always()
         uses: actions/upload-artifact@v4
