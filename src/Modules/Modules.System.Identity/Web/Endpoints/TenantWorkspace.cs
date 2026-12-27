@@ -908,9 +908,10 @@ public static class TenantWorkspace
         if (page < 1 || page > 1000) return Results.BadRequest();
 
         var tenantId = current.ActiveTenantId!.Value;
-        var rows = await db.Roles.AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.Scope != RoleScope.System)
-            .OrderBy(r => r.Name).ThenBy(r => r.Id)
+        var query = db.Roles.AsNoTracking()
+            .Where(r => r.TenantId == tenantId && r.Scope != RoleScope.System);
+        var totalCount = await query.CountAsync(ct);
+        var rows = await query.OrderBy(r => r.Name).ThenBy(r => r.Id)
             .Skip((page - 1) * DirectoryPageSize)
             .Take(DirectoryPageSize + 1)
             .Select(r => new { r.Id, r.Name, r.Description, r.IsActive,
@@ -921,7 +922,8 @@ public static class TenantWorkspace
                 .Select(r => new WorkspaceRoleDto(r.Id, r.Name, r.Description, r.IsActive,
                     r.NormalizedName == "OWNER", r.RowVersion is { Length: > 0 }
                         ? Convert.ToBase64String(r.RowVersion) : ""))
-                .ToArray(), page, rows.Count > DirectoryPageSize));
+                .ToArray(), page, rows.Count > DirectoryPageSize)
+            { TotalCount = totalCount });
     }
 
 
