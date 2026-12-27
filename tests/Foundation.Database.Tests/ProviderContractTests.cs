@@ -1020,6 +1020,42 @@ public sealed class ProviderContractTests
             Assert.Equal(new TenantGroupSecurityAuditReader.Integrity(1, 1, 1, 0, 0, 1, 0), groupPage.Integrity);
             Assert.Empty((await TenantGroupSecurityAuditReader.ReadAsync(db, first.Id, Guid.NewGuid(), "Missing", 1)).Items);
 
+            var roleEventIds = new List<Guid> { crossId, (Guid)groupRole["Id"] };
+            for (var i = 0; i < 21; i++)
+            {
+                var eventId = Guid.NewGuid();
+                var roleChange = Event(eventId, first.Id, local.Id, "update");
+                roleChange["RoleId"] = role.Id;
+                roleChange["CurrentName"] = "Scheduler";
+                roleChange["CurrentActive"] = true;
+                await Insert("TenantRoleChangeAuditEntries", roleChange);
+                roleEventIds.Add(eventId);
+            }
+            var foreignRoleChange = Event(Guid.NewGuid(), second.Id, foreign.Id, "update");
+            foreignRoleChange["RoleId"] = role.Id;
+            foreignRoleChange["CurrentName"] = "Foreign private role history";
+            foreignRoleChange["CurrentActive"] = true;
+            await Insert("TenantRoleChangeAuditEntries", foreignRoleChange);
+            var differentRoleChange = Event(Guid.NewGuid(), first.Id, local.Id, "update");
+            differentRoleChange["RoleId"] = owner.Id;
+            differentRoleChange["CurrentName"] = "Owner";
+            differentRoleChange["CurrentActive"] = true;
+            await Insert("TenantRoleChangeAuditEntries", differentRoleChange);
+            var roleFirst = await TenantRoleSecurityAuditReader.ReadAsync(db, first.Id, role.Id, role.Name, 1);
+            var roleNext = await TenantRoleSecurityAuditReader.ReadAsync(db, first.Id, role.Id, role.Name, 2);
+            Assert.True(roleFirst.HasNext);
+            Assert.False(roleNext.HasNext);
+            Assert.Equal(20, roleFirst.Items.Count);
+            Assert.Equal(3, roleNext.Items.Count);
+            var roleEvents = roleFirst.Items.Concat(roleNext.Items).ToArray();
+            Assert.Equal(roleEventIds.OrderByDescending(x => x.ToString("D"), StringComparer.Ordinal).ToArray(),
+                roleEvents.Select(x => x.Id).ToArray());
+            Assert.All(roleEvents, entry => Assert.Equal(DateTimeKind.Utc, entry.OccurredAtUtc.Kind));
+            var roleCross = Assert.Single(roleEvents, entry => entry.Id == crossId);
+            Assert.Null(roleCross.ActorUserName);
+            Assert.Null(roleCross.TargetUserName);
+            Assert.Equal(group.Name, Assert.Single(roleEvents, entry => entry.Category == "group_role").GroupName);
+
             // The grant ledger follows the caller's transaction; access denials
             // use an independently committed connection, never the request DbContext.
             var platformActor = Guid.NewGuid();
@@ -1329,6 +1365,26 @@ public sealed class ProviderContractTests
             await Assert.ThrowsAsync<TenantGroupRoleConflictException>(() =>
                 TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, revokedGroupMember), scope));
             Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
+            var roleAuditHttp = new DefaultHttpContext();
+            var roleAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantRoleSecurityAuditReader.Page>>(
+                await TenantWorkspace.GetRoleAudit(current, db, roleAuditHttp, role.Id)).Value!;
+            Assert.Equal("no-store", roleAuditHttp.Response.Headers.CacheControl.ToString());
+            Assert.Equal(role.Id, roleAudit.RoleId);
+            Assert.Equal(9, roleAudit.Items.Count);
+            Assert.False(roleAudit.HasNext);
+            Assert.Equal(3, roleAudit.Items.Count(entry => entry.Category == "role"));
+            Assert.Equal(2, roleAudit.Items.Count(entry => entry.Category == "role_permission" && entry.PermissionCode == code));
+            Assert.Equal(2, roleAudit.Items.Count(entry => entry.Category == "member_role" && entry.TargetUserId == member.Id));
+            Assert.Equal(2, roleAudit.Items.Count(entry => entry.Category == "group_role" && entry.GroupId == group.Id));
+            Assert.All(roleAudit.Items, entry => Assert.Equal(actor.Id, entry.ActorUserId));
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetRoleAudit(current, db, new DefaultHttpContext(), foreignRole.Id)).StatusCode);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetRoleAudit(current, db, new DefaultHttpContext(), ownerRole.Id)).StatusCode);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetRoleAudit(nonOwner, db, new DefaultHttpContext(), role.Id)).StatusCode);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetRoleAudit(current, db, new DefaultHttpContext(), role.Id, 1001)).StatusCode);
             var groupAuditHttp = new DefaultHttpContext();
             var groupAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantGroupSecurityAuditReader.Page>>(
                 await TenantWorkspace.GetGroupAudit(current, db, groupAuditHttp, group.Id)).Value!;
