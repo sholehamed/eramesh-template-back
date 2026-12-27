@@ -2,6 +2,7 @@
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
@@ -148,6 +149,8 @@ public class Admins : EndpointGroupBase
         }
         catch (UnauthorizedAccessException) { return Results.Forbid(); }
         catch (SystemFirstLoginTargetException) { return Results.Forbid(); }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e) || SystemAccountFirstLoginSql.IsDuplicate(e))
+        { return Results.Conflict(); }
     }
 
     // Both routes inherit SystemAdministrator and the service independently
@@ -277,6 +280,8 @@ public class Admins : EndpointGroupBase
         {
             return Results.Conflict(new { error = e.Message });
         }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e) || SystemAccountFirstLoginSql.IsDuplicate(e))
+        { return Results.Conflict(); }
         catch (UnauthorizedAccessException)
         {
             return Results.Forbid();

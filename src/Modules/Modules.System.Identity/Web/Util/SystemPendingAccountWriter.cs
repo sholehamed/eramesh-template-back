@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
@@ -67,7 +66,7 @@ public static class SystemPendingAccountWriter
         CreateRequest? input, bool featureEnabled,
         CancellationToken cancellationToken = default)
     {
-        if (!featureEnabled || !db.Database.IsSqlServer())
+        if (!featureEnabled || !SystemAccountFirstLoginSql.Supports(db))
             throw new UnauthorizedAccessException(
                 "System account creation is not enabled on this database.");
 
@@ -119,9 +118,7 @@ public static class SystemPendingAccountWriter
             {
                 await db.SaveChangesAsync(cancellationToken);
             }
-            catch (DbUpdateException e) when (
-                e.InnerException is SqlException sql &&
-                sql.Number is 2601 or 2627)
+            catch (DbUpdateException e) when (SystemAccountFirstLoginSql.IsDuplicate(e))
             {
                 throw new SystemAccountCreateConflictException(
                     "A System account with this username or email exists.");
@@ -131,12 +128,7 @@ public static class SystemPendingAccountWriter
             // An audit failure rolls back the account, including on retries.
             var actorId = Guid.Parse(actor.FindFirst(
                 OpenIddict.Abstractions.OpenIddictConstants.Claims.Subject)!.Value);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[SystemAccountLifecycleAuditEntries]
-                    ([Id],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc])
-                VALUES ({Guid.NewGuid()},{actorId},{account.Id},
-                    {"create_inactive"},SYSUTCDATETIME())
-                """, cancellationToken);
+            await SystemAccountFirstLoginSql.AuditAsync(db, actorId, account.Id, "create_inactive", cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
             return new CreatedAccount(account.Id, account.UserName,

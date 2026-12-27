@@ -16,6 +16,9 @@ using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Migrations.PostgreSql;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
+using System.Security.Claims;
+using OpenIddict.Abstractions;
 using Modules.System.Identity.Migrations.PostgreSql;
 
 namespace Foundation.Database.Tests;
@@ -1581,6 +1584,170 @@ public sealed class ProviderContractTests
                 TenantPendingMemberWriter.CreateWithInitialPasswordAsync(current, failedCreation, hasher,
                     new("failed.temp", null, "Failed", "Staff")));
             Assert.False(await setup.Users.AsNoTracking().AnyAsync(u => u.NormalizedUserName == "FAILED.TEMP"));
+        }
+        finally
+        {
+            setup.ChangeTracker.Clear();
+            await setup.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Identity_real_system_first_login_preserves_master_authority_and_single_use()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var master = DefaultSeedData.CreateMasterTenant();
+        var other = new Tenant(Guid.NewGuid(), null, "Other", "first-login-other", "other.test") { IsActive = true };
+        var admin = new User(Guid.NewGuid(), null, "fixture.admin", "admin@example.test", "Test", "Admin", UserType.System)
+        { IsActive = true, NormalizedUserName = "FIXTURE.ADMIN", NormalizedEmail = "ADMIN@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var foreign = new User(Guid.NewGuid(), other.Id, "foreign", "foreign@example.test", "Test", "Staff", UserType.Tenant, false)
+        { NormalizedUserName = "FOREIGN", NormalizedEmail = "FOREIGN@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var role = new Role(master.Id, "superadmin", null) { Scope = RoleScope.System, IsActive = true };
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(admin.Id, master.Id)));
+        await using var setup = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await setup.Database.MigrateAsync();
+            setup.Tenants.AddRange(master, other);
+            setup.Users.AddRange(admin, foreign);
+            setup.Roles.Add(role);
+            setup.UserRoles.Add(new UserRole(master.Id, admin.Id, role.Id));
+            await setup.SaveChangesAsync();
+            var actor = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(OpenIddictConstants.Claims.Subject, admin.Id.ToString()),
+                new Claim("account_type", "system"),
+                new Claim(OpenIddictConstants.Claims.Role, "superadmin")
+            }, "fixture"));
+            var subject = new TenantContext();
+            subject.InitializeSystem(admin.Id, true);
+            var scope = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var scopedOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(subject, scope));
+            await using var db = new IdentityDbContext(scopedOptions.Options, subject);
+            var gateway = new AuthorizedPlatformMasterWrite(db, subject, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthorizedPlatformMasterWrite>.Instance);
+            var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<User>();
+            var input = new SystemPendingAccountWriter.CreateRequest("pending.system", "pending@example.test", "Pending", "System");
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor, input, false));
+            var account = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor, input, true);
+            Assert.False(account.IsActive);
+            await Assert.ThrowsAsync<SystemAccountCreateConflictException>(() =>
+                SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor, input, true));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, admin.Id, true));
+            await Assert.ThrowsAsync<SystemFirstLoginTargetException>(() =>
+                SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, foreign.Id, true));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, new ClaimsPrincipal(), account.Id, true));
+            // A pending target with ANY grant is never eligible.
+            var grant = new UserRole(master.Id, account.Id, role.Id);
+            setup.UserRoles.Add(grant);
+            await setup.SaveChangesAsync();
+            await Assert.ThrowsAsync<SystemFirstLoginTargetException>(() =>
+                SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true));
+            setup.UserRoles.Remove(grant);
+            await setup.SaveChangesAsync();
+
+            var issued = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true);
+            Assert.True(SystemFirstLoginWriter.LooksLikeIssuedPassword(issued.TemporaryPassword));
+            using var connection = database.CreateConnection();
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            var credentials = Q("SystemAccountTemporaryCredentials");
+            var challenges = Q("SystemAccountFirstLoginChallenges");
+            var ledger = Q("SystemAccountLifecycleAuditEntries");
+            var where = $"{Q("TargetUserId")}=@target";
+            var args = new { target = account.Id };
+            var storedHash = await connection.QuerySingleAsync<string>(
+                $"SELECT {Q("PasswordHash")} FROM {credentials} WHERE {where}", args);
+            var inactive = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == account.Id);
+            Assert.Null(inactive.TenantId);
+            Assert.NotEqual(issued.TemporaryPassword, storedHash);
+            Assert.Equal(Microsoft.AspNetCore.Identity.PasswordVerificationResult.Success,
+                hasher.VerifyHashedPassword(inactive, storedHash, issued.TemporaryPassword));
+            Assert.Equal(Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed,
+                hasher.VerifyHashedPassword(inactive, inactive.PasswordHash, issued.TemporaryPassword));
+
+            async Task<SystemFirstLoginWriter.LoginDecision> Resolve(string password)
+            {
+                await using var anonymous = new IdentityDbContext(options.Options, new TenantContext());
+                return await SystemFirstLoginWriter.ResolveForLoginAsync(anonymous, hasher, new(account.UserName, password));
+            }
+            var invalid = (issued.TemporaryPassword[0] == 'A' ? "B" : "A") + issued.TemporaryPassword[1..];
+            for (var attempt = 0; attempt < 5; attempt++)
+                Assert.Equal("continue_login", (await Resolve(invalid)).Status);
+            Assert.Equal(5, await connection.QuerySingleAsync<int>($"SELECT {Q("FailedAttempts")} FROM {credentials} WHERE {where}", args));
+            Assert.Equal("continue_login", (await Resolve(issued.TemporaryPassword)).Status);
+            var renewed = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true);
+            var oldProof = await Resolve(renewed.TemporaryPassword);
+            Assert.Equal("password_change_required", oldProof.Status);
+            var reissued = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true);
+            var proof = await Resolve(reissued.TemporaryPassword);
+            Assert.Equal("password_change_required", proof.Status);
+            Assert.NotNull(proof.Challenge);
+            var digest = await connection.QuerySingleAsync<byte[]>(
+                $"SELECT {Q("TokenHash")} FROM {challenges} WHERE {where} AND {Q("RevokedAtUtc")} IS NULL", args);
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(Convert.FromHexString(proof.Challenge!)), digest);
+
+            var password = "Fixture-" + Guid.NewGuid().ToString("N") + "!aA1";
+            async Task Complete(SystemFirstLoginWriter.CompleteRequest req)
+            {
+                await using var anonymous = new IdentityDbContext(options.Options, new TenantContext());
+                await SystemFirstLoginWriter.CompleteAsync(anonymous, hasher, req);
+            }
+            var request = new SystemFirstLoginWriter.CompleteRequest(proof.Challenge, password);
+            await Assert.ThrowsAsync<SystemFirstLoginValidationException>(() => Complete(request with { Challenge = oldProof.Challenge }));
+            await Assert.ThrowsAsync<SystemFirstLoginValidationException>(() => Complete(request with { NewPassword = reissued.TemporaryPassword }));
+            // A grant added after verification also invalidates the proof.
+            var laterGrant = new UserRole(master.Id, account.Id, role.Id);
+            setup.UserRoles.Add(laterGrant);
+            await setup.SaveChangesAsync();
+            await Assert.ThrowsAsync<SystemFirstLoginValidationException>(() => Complete(request));
+            setup.UserRoles.Remove(laterGrant);
+            await setup.SaveChangesAsync();
+            async Task<bool> Redeem()
+            {
+                try { await Complete(request); return true; }
+                catch (SystemFirstLoginValidationException) { return false; }
+                catch (DbUpdateConcurrencyException) { return false; }
+            }
+            Assert.Single((await Task.WhenAll(Redeem(), Redeem())).Where(x => x));
+            await Assert.ThrowsAsync<SystemFirstLoginValidationException>(() => Complete(request));
+            var activated = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == account.Id);
+            Assert.True(activated.IsActive);
+            Assert.Null(activated.TenantId);
+            Assert.False(activated.EmailConfirmed);
+            Assert.NotEqual(inactive.SecurityStamp, activated.SecurityStamp);
+            Assert.NotEqual(inactive.ConcurrencyStamp, activated.ConcurrencyStamp);
+            Assert.Equal(Microsoft.AspNetCore.Identity.PasswordVerificationResult.Success,
+                hasher.VerifyHashedPassword(activated, activated.PasswordHash, password));
+            Assert.False(await setup.UserRoles.IgnoreQueryFilters(["tenant"]).AnyAsync(x => x.UserId == account.Id));
+            Assert.False(await setup.UserGroups.IgnoreQueryFilters(["tenant"]).AnyAsync(x => x.UserId == account.Id));
+            Assert.False(await setup.UserPermissions.IgnoreQueryFilters(["tenant"]).AnyAsync(x => x.UserId == account.Id));
+            foreach (var table in new[] { credentials, challenges })
+                Assert.Equal(1, await connection.QuerySingleAsync<int>($"SELECT CAST(COUNT(*) AS int) FROM {table} WHERE {where} AND {Q("UsedAtUtc")} IS NOT NULL", args));
+            var actions = (await connection.QueryAsync<string>($"SELECT {Q("Action")} FROM {ledger} WHERE {where}", args)).ToArray();
+            Assert.Equal(1, actions.Count(x => x == "create_inactive"));
+            Assert.Equal(3, actions.Count(x => x == "temp_issued"));
+            Assert.Equal(2, actions.Count(x => x == "temp_verified"));
+            Assert.Equal(1, actions.Count(x => x == "temp_activated"));
+
+            var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
+                new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
+            var rollbackIssued = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, rollback.Id, true);
+            SystemFirstLoginWriter.StartResult rollbackProof;
+            await using (var anonymous = new IdentityDbContext(options.Options, new TenantContext()))
+                rollbackProof = await SystemFirstLoginWriter.StartAsync(anonymous, hasher, new(rollback.UserName, rollbackIssued.TemporaryPassword));
+            await connection.ExecuteAsync($"DROP TABLE {ledger}");
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Complete(new(rollbackProof.Challenge, password)));
+            Assert.False((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == rollback.Id)).IsActive);
+            foreach (var table in new[] { credentials, challenges })
+                Assert.Equal(0, await connection.QuerySingleAsync<int>(
+                    $"SELECT CAST(COUNT(*) AS int) FROM {table} WHERE {where} AND {Q("UsedAtUtc")} IS NOT NULL", new { target = rollback.Id }));
         }
         finally
         {
