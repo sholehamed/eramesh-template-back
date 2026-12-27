@@ -71,8 +71,8 @@ public sealed class FeatureRegistrySyncService(IIdentityDbContext db, EndpointDa
             expectedFingerprint.Any(c => !Uri.IsHexDigit(c)))
             throw new ArgumentException("A reviewed 64-character System preview fingerprint is required.");
 
-        if (db is not IdentityDbContext relational || !relational.Database.IsSqlServer())
-            throw new InvalidOperationException("Reviewed System catalog Apply requires SQL Server.");
+        if (db is not IdentityDbContext relational || (!relational.Database.IsSqlServer() && !relational.Database.IsNpgsql()))
+            throw new InvalidOperationException("Reviewed System catalog Apply requires SQL Server or PostgreSQL.");
 
         var strategy = relational.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>

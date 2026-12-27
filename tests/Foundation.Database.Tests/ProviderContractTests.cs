@@ -2088,6 +2088,93 @@ public sealed class ProviderContractTests
         }
     }
 
+    [Fact]
+    public async Task System_registry_reviewed_apply_and_crud_ui_projection_are_provider_neutral()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var master = DefaultSeedData.CreateMasterTenant();
+        var actor = new User(Guid.NewGuid(), null, "registry.actor", "registry@example.test", "Test", "Registry", UserType.System)
+        {
+            IsActive = true, NormalizedUserName = "REGISTRY.ACTOR", NormalizedEmail = "REGISTRY@EXAMPLE.TEST",
+            PasswordHash = "fixture"
+        };
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(actor.Id, master.Id)));
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            db.Tenants.Add(master);
+            db.Users.Add(actor);
+            await db.SaveChangesAsync();
+
+            var registry = new FeatureRegistrySyncService(db, new Microsoft.AspNetCore.Routing.DefaultEndpointDataSource([]));
+            var preview = await registry.PreviewAsync();
+            Assert.True(preview.CanApply);
+            Assert.True(preview.HasPending);
+            var rejected = await registry.ApplyReviewedAsync(new string('0', 64));
+            Assert.NotEqual(new string('0', 64), rejected.Fingerprint);
+            Assert.Empty(await db.UiResources.AsNoTracking().ToListAsync());
+            var applied = await registry.ApplyReviewedAsync(preview.Fingerprint);
+            Assert.Equal(preview.Fingerprint, applied.Fingerprint);
+            db.ChangeTracker.Clear();
+            var after = await registry.PreviewAsync();
+            Assert.False(after.HasPending);
+            Assert.NotEqual(preview.Fingerprint, after.Fingerprint);
+            Assert.Equal(after.Fingerprint, (await registry.ApplyReviewedAsync(preview.Fingerprint)).Fingerprint);
+            Assert.Equal(after.Fingerprint, (await registry.ApplyReviewedAsync(after.Fingerprint)).Fingerprint);
+
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(OpenIddictConstants.Claims.Subject, actor.Id.ToString()),
+                new Claim("account_type", "system")
+            }, "fixture"));
+            var access = new CurrentSystemUiAccessService(db);
+            async Task<bool> Allowed(string key) => await access.IsAllowedAsync(principal, key);
+            Assert.False(await Allowed("system.roles"));
+            Assert.False(await Allowed("system.roles.create"));
+            var read = await db.Permissions.SingleAsync(x => x.Code == "ROLES.READ");
+            var create = await db.Permissions.SingleAsync(x => x.Code == "ROLES.CREATE");
+            var state = await db.Permissions.SingleAsync(x => x.Code == "ROLES.CHANGE-STATE");
+            var edit = await db.Permissions.SingleAsync(x => x.Code == "PERMISSIONS.UPDATE");
+            var permissionRead = await db.Permissions.SingleAsync(x => x.Code == "PERMISSIONS.READ");
+            var grants = new[] { create, state, edit, permissionRead }.Select(p => new UserPermission(Guid.NewGuid())
+            {
+                TenantId = master.Id, UserId = actor.Id, PermissionId = p.Id, IsGranted = true
+            });
+            db.UserPermissions.AddRange(grants);
+            await db.SaveChangesAsync();
+            Assert.False(await Allowed("system.roles.create")); // parent READ missing
+            Assert.True(await Allowed("system.permissions.edit"));
+            Assert.True(await Allowed("system.permissions.resource-edit"));
+            db.UserPermissions.Add(new UserPermission(Guid.NewGuid())
+            {
+                TenantId = master.Id, UserId = actor.Id, PermissionId = read.Id, IsGranted = true
+            });
+            await db.SaveChangesAsync();
+            Assert.True(await Allowed("system.roles.create"));
+            Assert.True(await Allowed("system.roles.action.change-state"));
+            Assert.False(await Allowed("system.roles.edit"));
+            var stateGrant = await db.UserPermissions.IgnoreQueryFilters(["tenant"])
+                .SingleAsync(x => x.UserId == actor.Id && x.PermissionId == state.Id);
+            stateGrant.IsGranted = false;
+            await db.SaveChangesAsync();
+            Assert.False(await Allowed("system.roles.action.change-state"));
+            Assert.True(await Allowed("system.roles.create"));
+            var ui = await db.UiResources.SingleAsync(x => x.Key == "system.roles.create");
+            ui.IsActive = false;
+            await db.SaveChangesAsync();
+            Assert.False(await Allowed("system.roles.create"));
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
     private sealed class InvitationFixtureSender : ITenantInvitationSender
     {
         public bool IsConfigured { get; init; } = true;

@@ -237,3 +237,6 @@ Existing SystemAccountLifecycleAuditEntries and PlatformAccessDenialAuditEntries
 
 ### F06.02 System role editor
 Both-provider ProviderContractTests verify the same EF tree including standalone active permissions, Master/System scope, transactional expected set comparison, no-op and grant/revoke audit. No provider-specific SQL or migrations added. Previous #30 PostgreSQL and SQL Server jobs succeeded in run 52109455421; this slice awaits its own CI. Test on real provider containers via existing CI matrix; no deployed evidence.
+
+### F06.03 Reviewed System Registry and UI decisions
+System reviewed Apply now accepts SQL Server and PostgreSQL via the existing EF transaction, no provider-specific DDL. Keep stale fingerprint check and idempotent additive apply. Real provider fixture exercises actual catalog reconcile, stale/no-op and UI access decisions with explicit grants/direct deny; fixture uses an empty endpoint source, so runtime endpoint integrity and production review remain separate. CI pending; previous #31 provider jobs passed in 52112350844.
