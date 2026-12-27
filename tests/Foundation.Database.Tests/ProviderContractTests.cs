@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
+using Microsoft.AspNetCore.Http;
 using Modules.System.Identity.Web.Util;
 using Modules.System.FileStorage.Domain.Common;
 using Modules.System.FileStorage.Domain.Entities;
@@ -896,6 +897,173 @@ public sealed class ProviderContractTests
                 production, contextA).ReadCurrentAsync(now);
             Assert.NotEqual("Active", closed.Status);
             Assert.Empty(closed.Items);
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Identity_audit_services_keep_transactions_tenant_scope_and_stable_pages()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var first = new Tenant { Name = "First audit", Slug = "audit-first", CreatedAt = now };
+            var second = new Tenant { Name = "Second audit", Slug = "audit-second", CreatedAt = now };
+            db.Tenants.AddRange(first, second);
+            User CreateUser(Guid tenantId, string name) =>
+                new(Guid.NewGuid(), tenantId, name, null, "Audit", "Fixture", UserType.Tenant)
+                { NormalizedUserName = name.ToUpperInvariant(), PasswordHash = "synthetic-hash", CreatedAt = now };
+            var local = CreateUser(first.Id, "local-auditor");
+            var foreign = CreateUser(second.Id, "foreign-private-name");
+            db.Users.AddRange(local, foreign);
+            var group = new Group { TenantId = first.Id, Name = "Staff", NormalizedName = "STAFF", CreatedAt = now };
+            var role = new Role(first.Id, "Scheduler", null) { Scope = RoleScope.Tenant, CreatedAt = now };
+            var owner = new Role(first.Id, "Owner", null) { Scope = RoleScope.Tenant, CreatedAt = now };
+            db.Groups.Add(group);
+            db.Roles.AddRange(role, owner);
+            db.UserGroups.Add(new UserGroup { TenantId = first.Id, UserId = local.Id, GroupId = group.Id, CreatedAt = now });
+            db.GroupRoles.Add(new GroupRole { TenantId = first.Id, RoleId = role.Id, GroupId = group.Id, CreatedAt = now });
+            db.UserRoles.Add(new UserRole(first.Id, local.Id, owner.Id) { CreatedAt = now });
+            await db.SaveChangesAsync();
+
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            using var connection = database.CreateConnection();
+            Task<int> Insert(string table, Dictionary<string, object> values)
+            {
+                var parameters = new DynamicParameters();
+                foreach (var (key, value) in values) parameters.Add(key, value);
+                return connection.ExecuteAsync(
+                    $"INSERT INTO {Q(table)} ({string.Join(", ", values.Keys.Select(Q))}) " +
+                    $"VALUES ({string.Join(", ", values.Keys.Select(k => "@" + k))})", parameters);
+            }
+            Dictionary<string, object> Event(Guid id, Guid tenant, Guid actor, string action) => new()
+            {
+                ["Id"] = id, ["TenantId"] = tenant, ["ActorUserId"] = actor,
+                ["Action"] = action, ["OccurredAtUtc"] = now
+            };
+
+            var expected = new List<Guid>();
+            for (var i = 0; i < 21; i++)
+            {
+                var id = Guid.NewGuid();
+                var row = Event(id, first.Id, local.Id, "reactivated");
+                row["TargetUserId"] = local.Id;
+                await Insert("TenantMemberLifecycleAuditEntries", row);
+                expected.Add(id);
+            }
+            var crossId = Guid.NewGuid();
+            var cross = Event(crossId, first.Id, foreign.Id, "grant");
+            cross["TargetUserId"] = foreign.Id; cross["RoleId"] = role.Id; cross["RoleName"] = "Scheduler";
+            await Insert("TenantMemberRoleAuditEntries", cross);
+            expected.Add(crossId);
+            var hidden = Event(Guid.NewGuid(), second.Id, foreign.Id, "suspended");
+            hidden["TargetUserId"] = foreign.Id;
+            await Insert("TenantMemberLifecycleAuditEntries", hidden);
+
+            var firstPage = await TenantMemberAuditReader.ReadAsync(db, first.Id, 1, null);
+            var nextPage = await TenantMemberAuditReader.ReadAsync(db, first.Id, 2, null);
+            Assert.True(firstPage.HasNext);
+            Assert.False(nextPage.HasNext);
+            Assert.Equal(20, firstPage.Items.Count);
+            Assert.Equal(2, nextPage.Items.Count);
+            var entries = firstPage.Items.Concat(nextPage.Items).ToArray();
+            Assert.Equal(expected.OrderByDescending(x => x.ToString("D"), StringComparer.Ordinal).ToArray(),
+                entries.Select(x => x.Id).ToArray());
+            Assert.All(entries, x => Assert.Equal(DateTimeKind.Utc, x.OccurredAtUtc.Kind));
+            var crossEntry = Assert.Single(entries, x => x.Id == crossId);
+            Assert.Null(crossEntry.ActorUserName);
+            Assert.Null(crossEntry.TargetUserName);
+            Assert.Equal("member_role", crossEntry.Category);
+            Assert.All(entries.Where(x => x.Id != crossId), x => Assert.Equal(local.UserName, x.ActorUserName));
+            var filtered = await TenantMemberAuditReader.ReadAsync(db, first.Id, 1, foreign.Id);
+            Assert.Equal(crossId, Assert.Single(filtered.Items).Id);
+            var foreignPage = await TenantMemberAuditReader.ReadAsync(db, second.Id, 1, null);
+            Assert.Equal((Guid)hidden["Id"], Assert.Single(foreignPage.Items).Id);
+
+            var change = Event(Guid.NewGuid(), first.Id, local.Id, "updated");
+            change["GroupId"] = group.Id; change["CurrentName"] = "Staff"; change["CurrentActive"] = true;
+            await Insert("TenantGroupChangeAuditEntries", change);
+            var membership = Event(Guid.NewGuid(), first.Id, foreign.Id, "revoke");
+            membership["GroupId"] = group.Id; membership["TargetUserId"] = foreign.Id;
+            await Insert("TenantGroupMembershipAuditEntries", membership);
+            var groupRole = Event(Guid.NewGuid(), first.Id, local.Id, "grant");
+            groupRole["GroupId"] = group.Id; groupRole["RoleId"] = role.Id; groupRole["RoleName"] = role.Name;
+            await Insert("TenantGroupRoleAuditEntries", groupRole);
+            var foreignGroup = new Dictionary<string, object>(change)
+                { ["Id"] = Guid.NewGuid(), ["TenantId"] = second.Id, ["ActorUserId"] = foreign.Id };
+            await Insert("TenantGroupChangeAuditEntries", foreignGroup);
+            var groupPage = await TenantGroupSecurityAuditReader.ReadAsync(db, first.Id, group.Id, group.Name, 1);
+            Assert.Equal(3, groupPage.Items.Count);
+            Assert.Equal(new[] { "group", "group_member", "group_role" },
+                groupPage.Items.Select(x => x.Category).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            var member = Assert.Single(groupPage.Items, x => x.Category == "group_member");
+            Assert.Null(member.ActorUserName);
+            Assert.Null(member.TargetUserName);
+            Assert.Equal(new TenantGroupSecurityAuditReader.Integrity(1, 1, 1, 0, 0, 1, 0), groupPage.Integrity);
+            Assert.Empty((await TenantGroupSecurityAuditReader.ReadAsync(db, first.Id, Guid.NewGuid(), "Missing", 1)).Items);
+
+            // The grant ledger follows the caller's transaction; access denials
+            // use an independently committed connection, never the request DbContext.
+            var platformActor = Guid.NewGuid();
+            var target = Guid.NewGuid();
+            var related = Guid.NewGuid();
+            var route = "/api/platform/fixture/{id}";
+            Microsoft.AspNetCore.Http.DefaultHttpContext Request(bool authenticated)
+            {
+                var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+                http.Request.Method = "GET";
+                http.Request.Path = "/api/platform/fixture/private-id";
+                http.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString("?secret=never-store");
+                http.SetEndpoint(new Microsoft.AspNetCore.Routing.RouteEndpoint(
+                    _ => Task.CompletedTask,
+                    Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse(route), 0,
+                    Microsoft.AspNetCore.Http.EndpointMetadataCollection.Empty, "Fixture"));
+                if (authenticated)
+                    http.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                    [
+                        new System.Security.Claims.Claim("account_type", "system"),
+                        new System.Security.Claims.Claim(OpenIddict.Abstractions.OpenIddictConstants.Claims.Subject, platformActor.ToString())
+                    ], "test"));
+                return http;
+            }
+
+            using var factory = database.CreateConnection();
+            var denial = new PlatformAccessDenialAudit(factory);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => PlatformGrantAuditWriter.RecordAsync(db,
+                platformActor, "UserRole", target, related, "grant", null, true, default));
+            await using (var tx = await db.Database.BeginTransactionAsync())
+            {
+                await PlatformGrantAuditWriter.RecordAsync(db, platformActor, "UserRole", target, related, "grant", null, true, default);
+                await denial.RecordAsync(Request(false), true, default);
+                await tx.RollbackAsync();
+            }
+            Assert.Equal(0, await connection.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {Q("PlatformGrantAuditEntries")}"));
+            Assert.Equal(1, await connection.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {Q("PlatformAccessDenialAuditEntries")}"));
+            await using (var tx = await db.Database.BeginTransactionAsync())
+            {
+                await PlatformGrantAuditWriter.RecordAsync(db, platformActor, "UserRole", target, related, "grant", null, true, default);
+                await tx.CommitAsync();
+            }
+            await denial.RecordAsync(Request(true), false, default);
+            Assert.Equal(1, await connection.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {Q("PlatformGrantAuditEntries")} WHERE {Q("PreviousGrant")} IS NULL"));
+            var challengeActor = await connection.QuerySingleAsync<Guid?>(
+                $"SELECT {Q("ActorUserId")} FROM {Q("PlatformAccessDenialAuditEntries")} WHERE {Q("Outcome")} = 'challenge'");
+            Assert.Null(challengeActor);
+            var recordedActor = await connection.QuerySingleAsync<Guid>(
+                $"SELECT {Q("ActorUserId")} FROM {Q("PlatformAccessDenialAuditEntries")} WHERE {Q("Outcome")} = 'forbidden'");
+            Assert.Equal(platformActor, recordedActor);
+            Assert.Equal(2, await connection.QuerySingleAsync<int>(
+                $"SELECT COUNT(*) FROM {Q("PlatformAccessDenialAuditEntries")} WHERE {Q("RouteTemplate")} = @route", new { route }));
         }
         finally
         {

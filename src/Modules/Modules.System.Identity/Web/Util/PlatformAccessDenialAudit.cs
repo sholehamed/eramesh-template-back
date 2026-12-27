@@ -1,7 +1,6 @@
 using Infrastructure.Shared.Observability;
 using System.Security.Claims;
 using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -53,22 +52,12 @@ public sealed class PlatformAccessDenialAudit(IDbConnection connectionFactory)
         // Use the un-opened DI connection factory. SqlClient may redact the
         // password from an EF DbConnection.ConnectionString after opening it,
         // so never derive a fresh connection from the request's live DbContext.
-        await using var connection = new SqlConnection(connectionFactory.ConnectionString);
+        await using var connection = IdentityAuditSql.CreateIndependentConnection(connectionFactory);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("""
-            INSERT INTO [dbo].[PlatformAccessDenialAuditEntries]
-                ([Id], [TenantId], [ActorUserId], [HttpMethod], [RouteTemplate], [Outcome])
-            VALUES
-                (@id, @master, @actor, @method, @route, @outcome)
-            """, connection);
-        command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
-        command.Parameters.Add("@master", SqlDbType.UniqueIdentifier).Value = master;
-        command.Parameters.Add("@actor", SqlDbType.UniqueIdentifier).Value =
-            actorId.HasValue ? actorId.Value : DBNull.Value;
-        command.Parameters.Add("@method", SqlDbType.NVarChar, 8).Value = method;
-        command.Parameters.Add("@route", SqlDbType.NVarChar, 256).Value = template;
-        command.Parameters.Add("@outcome", SqlDbType.NVarChar, 16).Value = outcome;
-        await SourceOwnedSqlTrace.ExecuteNonQueryAsync(command, cancellationToken);
+        await using var command = IdentityAuditSql.DenialCommand(connection, id, master, actorId,
+            method, template, outcome);
+        if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(command, cancellationToken) != 1)
+            throw new InvalidOperationException("Platform denial audit insert failed.");
     }
 }
 

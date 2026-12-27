@@ -2,6 +2,7 @@
   <ItemGroup>
     <!-- Preserve the original Foundation friend assembly for testing internal write guards. -->
     <InternalsVisibleTo Include="Shinera.Identity.SqlServerTests" />
+    <InternalsVisibleTo Include="Foundation.Database.Tests" />
   </ItemGroup>
 
   
