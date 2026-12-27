@@ -1216,8 +1216,24 @@ public sealed class ProviderContractTests
                 TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, group.Version), scope));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, foreignRole.Id, new(true, membershipVersion), scope));
+            var groupRoles = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantGroupRoleAssignmentWriter.RolesPage>>(
+                await TenantWorkspace.GetGroupRoles(current, db, new DefaultHttpContext(), group.Id)).Value!;
+            Assert.True(groupRoles.CanEdit);
+            Assert.True(groupRoles.GroupIsActive);
+            Assert.Equal(membershipVersion, groupRoles.Version);
+            Assert.Equal(1, groupRoles.TotalCount);
+            Assert.Equal(role.Id, Assert.Single(groupRoles.Items).Id);
+            Assert.False(groupRoles.Items[0].Assigned);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetGroupRoles(current, db, new DefaultHttpContext(), hiddenGroup.Id)).StatusCode);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, ownerRole.Id, new(true, membershipVersion), scope));
             var groupRoleVersion = await TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, membershipVersion), scope);
             Assert.NotEqual(membershipVersion, groupRoleVersion);
+            var assignedGroupRoles = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantGroupRoleAssignmentWriter.RolesPage>>(
+                await TenantWorkspace.GetGroupRoles(current, db, new DefaultHttpContext(), group.Id)).Value!;
+            Assert.Equal(groupRoleVersion, assignedGroupRoles.Version);
+            Assert.True(Assert.Single(assignedGroupRoles.Items).Assigned);
             var memberVersion = Convert.ToBase64String(await db.Users.AsNoTracking().Where(x => x.Id == member.Id).Select(x => x.RowVersion).SingleAsync());
             var memberMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
                 await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
@@ -1261,6 +1277,12 @@ public sealed class ProviderContractTests
             await Assert.ThrowsAsync<TenantMemberRoleConflictException>(() =>
                 TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(revokedMember, [role.Id]), default, scope));
             Assert.Empty(await db.UserRoles.AsNoTracking().Where(x => x.UserId == member.Id && x.RoleId == role.Id).ToListAsync());
+            var inactiveGroupRoles = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantGroupRoleAssignmentWriter.RolesPage>>(
+                await TenantWorkspace.GetGroupRoles(current, db, new DefaultHttpContext(), group.Id)).Value!;
+            Assert.False(Assert.Single(inactiveGroupRoles.Items).IsActive);
+            Assert.False(inactiveGroupRoles.Items[0].Assigned);
+            await Assert.ThrowsAsync<TenantGroupRoleConflictException>(() =>
+                TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, revokedGroupMember), scope));
             Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
             Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(await TenantWorkspace.GetGroupAudit(current, db, new DefaultHttpContext(), group.Id)).StatusCode);
 
