@@ -57,8 +57,11 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         await db.SaveChangesAsync();
 
         Assert.True(await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, Members, default));
-        Assert.IsType<Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceMemberDto>>>(
+        var page = Assert.IsType<Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceMemberDto>>>(
             await TenantWorkspace.GetMembers(current, db, new DefaultHttpContext()));
+        Assert.Equal(1, page.Value!.TotalCount);
+        Assert.Single(page.Value.Items);
+        Assert.False(page.Value.HasNext);
     }
 
     [Fact]
