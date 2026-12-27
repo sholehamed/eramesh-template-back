@@ -1668,8 +1668,27 @@ public sealed class ProviderContractTests
                 .AddInterceptors(new TenantSaveChangesInterceptor(current, scope));
             await using var db = new IdentityDbContext(scopedOptions.Options, current);
             var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<User>();
-            var member = await TenantPendingMemberWriter.CreateWithInitialPasswordAsync(current, db, hasher,
-                new("temp.staff", null, "Temp", "Staff"));
+            var disabledConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["Identity:TenantFirstLogin:Enabled"] = "false" }).Build();
+            var enabledConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["Identity:TenantFirstLogin:Enabled"] = "true" }).Build();
+            var secureHttp = new DefaultHttpContext();
+            secureHttp.Request.Scheme = "https";
+            var blockedInput = new TenantPendingMemberWriter.CreateRequest("blocked.temp", null, "Blocked", "Staff");
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.CreateMemberWithInitialPassword(current, db, secureHttp,
+                    disabledConfig, hasher, blockedInput, default)).StatusCode);
+            var insecureHttp = new DefaultHttpContext();
+            insecureHttp.Request.Scheme = "http";
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.CreateMemberWithInitialPassword(current, db, insecureHttp,
+                    enabledConfig, hasher, blockedInput, default)).StatusCode);
+            Assert.False(await db.Users.AnyAsync(x => x.NormalizedUserName == "BLOCKED.TEMP"));
+            var member = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantPendingMemberWriter.CreateWithInitialPasswordResult>>(
+                await TenantWorkspace.CreateMemberWithInitialPassword(current, db, secureHttp,
+                    enabledConfig, hasher, new("temp.staff", null, "Temp", "Staff"), default)).Value!;
+            Assert.Equal("no-store", secureHttp.Response.Headers.CacheControl.ToString());
+            Assert.Equal("no-cache", secureHttp.Response.Headers.Pragma.ToString());
             Assert.False(member.Member.IsActive);
             Assert.Null(member.Member.Email);
             Assert.True(TenantFirstLoginWriter.LooksLikeIssuedPassword(member.TemporaryPassword));
@@ -1683,6 +1702,10 @@ public sealed class ProviderContractTests
             setup.UserPermissions.Add(deny);
             await setup.SaveChangesAsync();
             Assert.False(await TenantFirstLoginWriter.CanIssueAsync(current, db, default));
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.CreateMemberWithInitialPassword(current, db, secureHttp,
+                    enabledConfig, hasher, blockedInput, default)).StatusCode);
+            Assert.False(await db.Users.AnyAsync(x => x.NormalizedUserName == "BLOCKED.TEMP"));
             await Assert.ThrowsAsync<FirstLoginDeniedException>(() =>
                 TenantFirstLoginWriter.IssueAsync(current, db, hasher, member.Member.Id));
             setup.UserPermissions.Remove(deny);
