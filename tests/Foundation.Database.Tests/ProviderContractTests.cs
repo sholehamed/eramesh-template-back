@@ -1809,8 +1809,59 @@ public sealed class ProviderContractTests
             Assert.Equal(resumed.Email, afterRollback.Email);
             await connection.ExecuteAsync($"ALTER TABLE {ledger} DROP CONSTRAINT ck_test_no_profile");
 
+            // Direct role membership and tri-state user overrides use the
+            // actual existing transaction/audit writers on both providers.
+            var operatorRole = new Role(master.Id, "Fixture operator", null) { Scope = RoleScope.System };
+            var tenantRole = new Role(master.Id, "Fixture tenant role", null) { Scope = RoleScope.Tenant };
+            var directPermission = new Permission { Code = "FIXTURE.DIRECT", Name = "Fixture permission", IsActive = true };
+            var reservedPermission = new Permission { Code = "ROLES.FIXTURE", Name = "Reserved", IsActive = true };
+            setup.AddRange(operatorRole, tenantRole, directPermission, reservedPermission);
+            await setup.SaveChangesAsync();
+            var roleWriter = new PlatformUserRoleWriteService(db, gateway, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PlatformUserRoleWriteService>.Instance);
+            var permissionWriter = new PlatformUserPermissionWriteService(db, gateway, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PlatformUserPermissionWriteService>.Instance);
+            async Task<PlatformUserGrantReader.RoleRow> ReadRole() =>
+                Assert.Single((await PlatformUserGrantReader.RolesAsync(db, gateway, actor, account.Id, 1, 10, "fixture operator")).Data);
+            async Task<PlatformUserGrantReader.PermissionRow> ReadPermission() =>
+                Assert.Single((await PlatformUserGrantReader.PermissionsAsync(db, gateway, actor, account.Id, 1, 10, "fixture.direct")).Data);
+            Assert.False((await ReadRole()).IsAssigned);
+            Assert.True((await ReadRole()).CanAssign);
+            Assert.Empty((await PlatformUserGrantReader.RolesAsync(db, gateway, actor, account.Id, 1, 10, "superadmin")).Data);
+            Assert.Empty((await PlatformUserGrantReader.RolesAsync(db, gateway, actor, account.Id, 1, 10, "fixture tenant role")).Data);
+            Assert.Empty((await PlatformUserGrantReader.PermissionsAsync(db, gateway, actor, account.Id, 1, 10, "roles.fixture")).Data);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                PlatformUserGrantReader.RolesAsync(db, gateway, actor, account.Id, 1, 101, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformUserGrantReader.RolesAsync(db, gateway, actor, admin.Id, 1, 10, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformUserGrantReader.PermissionsAsync(db, gateway, actor, foreign.Id, 1, 10, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                roleWriter.ChangeAsync(actor, account.Id, tenantRole.Id, true));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                permissionWriter.ChangeAsync(actor, account.Id, reservedPermission.Id, true));
+            Assert.True(await roleWriter.ChangeAsync(actor, account.Id, operatorRole.Id, true));
+            Assert.False(await roleWriter.ChangeAsync(actor, account.Id, operatorRole.Id, true));
+            Assert.True((await ReadRole()).IsAssigned);
+            Assert.True(await roleWriter.ChangeAsync(actor, account.Id, operatorRole.Id, false));
+            Assert.False((await ReadRole()).IsAssigned);
+            Assert.Null((await ReadPermission()).IsGranted);
+            Assert.True(await permissionWriter.ChangeAsync(actor, account.Id, directPermission.Id, true));
+            Assert.Equal(true, (await ReadPermission()).IsGranted);
+            Assert.True(await permissionWriter.ChangeAsync(actor, account.Id, directPermission.Id, false));
+            Assert.Equal(false, (await ReadPermission()).IsGranted);
+            Assert.False(await permissionWriter.ChangeAsync(actor, account.Id, directPermission.Id, false));
+            Assert.True(await permissionWriter.ChangeAsync(actor, account.Id, directPermission.Id, null));
+            Assert.Null((await ReadPermission()).IsGranted);
+            var grantLedger = Q("PlatformGrantAuditEntries");
+            Assert.Equal(5, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {grantLedger} WHERE {Q("TargetId")}=@target", args));
+
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
+            var pendingRole = Assert.Single((await PlatformUserGrantReader.RolesAsync(db, gateway, actor, rollback.Id, 1, 10, "fixture operator")).Data);
+            Assert.False(pendingRole.CanAssign);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => roleWriter.ChangeAsync(actor, rollback.Id, operatorRole.Id, true));
             var pendingView = await SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, rollback.Id, true);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 SystemAccountLifecycleWriter.StateAsync(db, gateway, actor, rollback.Id, new(true, pendingView.Version), true));

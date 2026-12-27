@@ -52,8 +52,11 @@ public sealed class PlatformUserRoleWriteService(
                              (user.LockoutEndUtc is null || user.LockoutEndUtc > DateTime.UtcNow)))))
                 throw new UnauthorizedAccessException("Target is not an eligible System user.");
 
+            if (await PlatformUserGrantReader.IsReservedSubjectAsync(database, targetUserId, cancellationToken))
+                throw new UnauthorizedAccessException("Reserved SuperAdmin subjects require reviewed bootstrap.");
+
             var role = await database.Roles.AsNoTracking()
-                .SingleOrDefaultAsync(x => x.Id == roleId && x.TenantId == storage,
+                .SingleOrDefaultAsync(x => x.Id == roleId && x.TenantId == storage && x.Scope == RoleScope.System,
                     cancellationToken);
             if (role is null || (assign && !role.IsActive) ||
                 string.Equals(role.NormalizedName?.Trim(), "SUPERADMIN",

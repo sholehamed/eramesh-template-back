@@ -125,6 +125,10 @@ public static class FeatureRegistryDefinitions
     [
         new("system.admins", "system.admins.create", "ایجاد مدیر",
             "/system/admins/create", UiResourceType.PAGE, "ADMINS.CREATE", false),
+        new("system.admins", "system.admins.roles", "نقش‌های مدیر",
+            "/system/admins/:userId/roles", UiResourceType.PAGE, "ADMINS.ASSIGN-ROLE", false),
+        new("system.admins", "system.admins.permissions", "مجوزهای مستقیم مدیر",
+            "/system/admins/:userId/permissions", UiResourceType.PAGE, "ADMINS.ASSIGN-PERMISSION", false),
         new("system.admins", "system.admins.edit", "ویرایش مدیر",
             "/system/admins/:userId/edit", UiResourceType.PAGE, "ADMINS.UPDATE", false),
         new("system.users", "system.users.create", "ایجاد کاربر",
