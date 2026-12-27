@@ -303,6 +303,236 @@ public sealed class ProviderContractTests
         }
     }
 
+    [Fact]
+    public async Task Commercial_schema_preserves_catalog_immutability_orders_coupons_and_usage()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var tenant = new Tenant { Name = "Commercial", Slug = "commercial-test", CreatedAt = now };
+            db.Tenants.Add(tenant);
+            await db.SaveChangesAsync();
+
+            using var connection = database.CreateConnection();
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            var actor = Guid.NewGuid();
+            // All identifiers below are fixed test fixtures; every data value is parameterized.
+            Dictionary<string, object> Row(Guid id) => new()
+            {
+                ["Id"] = id, ["CreatedBy"] = actor, ["CreatedAt"] = now
+            };
+            Task<int> Insert(string table, Dictionary<string, object> values)
+            {
+                var parameters = new DynamicParameters();
+                foreach (var (key, value) in values) parameters.Add(key, value);
+                return connection.ExecuteAsync(
+                    $"INSERT INTO {Q(table)} ({string.Join(", ", values.Keys.Select(Q))}) " +
+                    $"VALUES ({string.Join(", ", values.Keys.Select(k => "@" + k))})", parameters);
+            }
+            async Task Reject(Func<Task> operation, string pgCode, params int[] sqlCodes)
+            {
+                var ex = await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(operation);
+                if (database.Provider == DatabaseProvider.PostgreSql)
+                    Assert.Equal(pgCode, Assert.IsType<PostgresException>(ex).SqlState);
+                else
+                    Assert.Contains(Assert.IsType<SqlException>(ex).Number, sqlCodes);
+            }
+            Task<int> Set(string table, string column, object value, Guid id) =>
+                connection.ExecuteAsync($"UPDATE {Q(table)} SET {Q(column)} = @value WHERE {Q("Id")} = @id", new { value, id });
+            Task<int> Delete(string table, Guid id) =>
+                connection.ExecuteAsync($"DELETE FROM {Q(table)} WHERE {Q("Id")} = @id", new { id });
+
+            var planId = Guid.NewGuid();
+            var plan = Row(planId);
+            plan["Code"] = "fixture"; plan["Name"] = "Fixture"; plan["IsActive"] = true; plan["SortOrder"] = 0;
+            Assert.Equal(1, await Insert("CatalogPlans", plan));
+            Dictionary<string, object> Version(Guid id, int number)
+            {
+                var row = Row(id);
+                row["PlanId"] = planId; row["VersionNumber"] = number; row["Status"] = "Draft";
+                row["DisplayTitle"] = "Fixture"; row["IsRecommended"] = false; row["DisplayOrder"] = 0;
+                return row;
+            }
+            const string versions = "CatalogPlanVersions";
+            var publishedId = Guid.NewGuid();
+            var draftId = Guid.NewGuid();
+            var direct = Version(Guid.NewGuid(), 3);
+            direct["Status"] = "Published"; direct["PublishedAtUtc"] = now;
+            direct["ContentFingerprint"] = new string('A', 64);
+            await Reject(() => Insert(versions, direct), "P0001", 51021);
+            Assert.Equal(1, await Insert(versions, Version(publishedId, 1)));
+            Assert.Equal(1, await Insert(versions, Version(draftId, 2)));
+            // A valid timestamp plus missing fingerprint isolates the publication trigger.
+            await Reject(() => connection.ExecuteAsync(
+                $"UPDATE {Q(versions)} SET {Q("Status")} = 'Published', {Q("PublishedAtUtc")} = @now WHERE {Q("Id")} = @publishedId",
+                new { now, publishedId }), "P0001", 51023);
+
+            var moduleId = Guid.NewGuid();
+            var module = Row(moduleId);
+            module["Code"] = "fixture"; module["Title"] = "Fixture"; module["SortOrder"] = 0; module["IsActive"] = true;
+            await Insert("Modules", module);
+            var capabilityId = Guid.NewGuid();
+            var capability = Row(capabilityId);
+            capability["Code"] = "fixture.feature"; capability["ModuleId"] = moduleId; capability["Title"] = "Feature";
+            capability["Kind"] = "Feature"; capability["ValueKind"] = "Boolean"; capability["MergePolicy"] = "Override"; capability["IsActive"] = true;
+            await Insert("CatalogCapabilityDefinitions", capability);
+
+            Dictionary<string, object> Child(Guid id, Guid versionId)
+            {
+                var row = Row(id); row["PlanVersionId"] = versionId; return row;
+            }
+            var children = new List<(string Table, Dictionary<string, object> Values, int Error)>();
+            var owned = Child(Guid.NewGuid(), publishedId); owned["ModuleId"] = moduleId;
+            children.Add(("CatalogPlanVersionModules", owned, 51025));
+            var feature = Child(Guid.NewGuid(), publishedId); feature["CapabilityDefinitionId"] = capabilityId;
+            feature["BooleanValue"] = true; feature["IsUnlimited"] = false;
+            children.Add(("CatalogPlanVersionCapabilityValues", feature, 51026));
+            var price = Child(Guid.NewGuid(), publishedId); price["BillingCycle"] = "monthly";
+            price["Currency"] = "IRR"; price["Amount"] = 123.45m; price["IsActive"] = true;
+            children.Add(("CatalogPlanPriceOffers", price, 51027));
+            var display = Child(Guid.NewGuid(), publishedId); display["Kind"] = "Benefit";
+            display["Title"] = "Feature"; display["SortOrder"] = 0; display["IsHighlighted"] = false;
+            children.Add(("CatalogPlanDisplayItems", display, 51028));
+            foreach (var child in children)
+                await Insert(child.Table, child.Values);
+            var fingerprint = new string('B', 64);
+            await connection.ExecuteAsync(
+                $"UPDATE {Q(versions)} SET {Q("Status")} = 'Published', {Q("PublishedAtUtc")} = @now, " +
+                $"{Q("ContentFingerprint")} = @fingerprint WHERE {Q("Id")} = @publishedId",
+                new { now, fingerprint, publishedId });
+            await Reject(() => Set(versions, "DisplayTitle", "Changed", publishedId), "P0001", 51022);
+            await Reject(() => Delete(versions, publishedId), "P0001", 51022, 547);
+            await Reject(() => Set("CatalogPlans", "Name", "Changed", planId), "P0001", 51024);
+            Assert.Equal(1, await Set(versions, "DisplayTitle", "Draft still editable", draftId));
+            foreach (var child in children)
+            {
+                var id = (Guid)child.Values["Id"];
+                await Reject(() => Set(child.Table, "PlanVersionId", draftId, id), "P0001", child.Error);
+                await Reject(() => Delete(child.Table, id), "P0001", child.Error);
+                // Move a distinct editable draft child INTO a published owner.
+                var draftChildId = Guid.NewGuid();
+                var draftChild = new Dictionary<string, object>(child.Values)
+                    { ["Id"] = draftChildId, ["PlanVersionId"] = draftId };
+                if (child.Table == "CatalogPlanPriceOffers") draftChild["BillingCycle"] = "yearly";
+                if (child.Table == "CatalogPlanVersionModules")
+                {
+                    var secondModuleId = Guid.NewGuid();
+                    var secondModule = new Dictionary<string, object>(module)
+                        { ["Id"] = secondModuleId, ["Code"] = "fixture-other" };
+                    await Insert("Modules", secondModule);
+                    draftChild["ModuleId"] = secondModuleId;
+                }
+                if (child.Table == "CatalogPlanVersionCapabilityValues")
+                {
+                    var secondCapabilityId = Guid.NewGuid();
+                    var secondCapability = new Dictionary<string, object>(capability)
+                        { ["Id"] = secondCapabilityId, ["Code"] = "fixture.other" };
+                    await Insert("CatalogCapabilityDefinitions", secondCapability);
+                    draftChild["CapabilityDefinitionId"] = secondCapabilityId;
+                }
+                var directChild = new Dictionary<string, object>(draftChild)
+                    { ["Id"] = Guid.NewGuid(), ["PlanVersionId"] = publishedId };
+                await Reject(() => Insert(child.Table, directChild), "P0001", child.Error);
+                await Insert(child.Table, draftChild);
+                await Reject(() => Set(child.Table, "PlanVersionId", publishedId, draftChildId),
+                    "P0001", child.Error);
+                Assert.Equal(1, await Delete(child.Table, draftChildId));
+            }
+
+            var orderId = Guid.NewGuid();
+            var order = Row(orderId);
+            order["TenantId"] = tenant.Id; order["PlanVersionId"] = publishedId; order["Status"] = "Settled";
+            order["BillingCycle"] = "monthly"; order["Currency"] = "IRR";
+            order["GrossAmount"] = 123.45m; order["DiscountAmount"] = 23.45m; order["NetAmount"] = 100m;
+            order["QuotedAtUtc"] = now; order["SettledAtUtc"] = now; order["SettlementKind"] = "ExternalManual";
+            order["SettlementReference"] = "synthetic"; order["IdempotencyKey"] = "order-fixture";
+            Assert.Equal(1, await Insert("TenantPlanOrders", order));
+            var invalidOrder = new Dictionary<string, object>(order) { ["Id"] = Guid.NewGuid() };
+            await Reject(() => Insert("TenantPlanOrders", invalidOrder), "23505", 2601, 2627);
+            invalidOrder["IdempotencyKey"] = "another-order"; invalidOrder["NetAmount"] = 99m;
+            await Reject(() => Insert("TenantPlanOrders", invalidOrder), "23514", 547);
+            Assert.Equal(100m, await connection.QuerySingleAsync<decimal>(
+                $"SELECT {Q("NetAmount")} FROM {Q("TenantPlanOrders")} WHERE {Q("Id")} = @orderId", new { orderId }));
+
+            var subscription = Row(Guid.NewGuid());
+            subscription["TenantId"] = tenant.Id; subscription["PlanVersionId"] = publishedId; subscription["SourceOrderId"] = orderId;
+            subscription["Status"] = "Active"; subscription["StartsAtUtc"] = now; subscription["EndsAtUtc"] = now.AddMonths(1);
+            subscription["ActivatedAtUtc"] = now;
+            await Insert("TenantSubscriptions", subscription);
+            var secondOrder = new Dictionary<string, object>(order) { ["Id"] = Guid.NewGuid(), ["IdempotencyKey"] = "second-order" };
+            await Insert("TenantPlanOrders", secondOrder);
+            var secondSubscription = new Dictionary<string, object>(subscription)
+                { ["Id"] = Guid.NewGuid(), ["SourceOrderId"] = secondOrder["Id"] };
+            await Reject(() => Insert("TenantSubscriptions", secondSubscription), "23505", 2601, 2627);
+
+            var couponId = Guid.NewGuid();
+            var coupon = Row(couponId);
+            coupon["CodeHash"] = new string('C', 64); coupon["Title"] = "Coupon"; coupon["Kind"] = "Percentage";
+            coupon["Value"] = 20m; coupon["Currency"] = "IRR"; coupon["StartsAtUtc"] = now;
+            coupon["EndsAtUtc"] = now.AddMonths(1); coupon["MaxUses"] = 5; coupon["MaxUsesPerTenant"] = 1; coupon["IsActive"] = true;
+            await Insert("CatalogDiscountCoupons", coupon);
+            var invalidCoupon = new Dictionary<string, object>(coupon)
+                { ["Id"] = Guid.NewGuid(), ["CodeHash"] = new string('D', 64), ["Value"] = 101m };
+            await Reject(() => Insert("CatalogDiscountCoupons", invalidCoupon), "23514", 547);
+            var redemption = Row(Guid.NewGuid());
+            redemption["TenantId"] = tenant.Id; redemption["CouponId"] = couponId; redemption["OrderId"] = orderId;
+            redemption["DiscountAmount"] = 23.45m; redemption["RedeemedAtUtc"] = now;
+            await Insert("CatalogCouponRedemptions", redemption);
+            var duplicateRedemption = new Dictionary<string, object>(redemption) { ["Id"] = Guid.NewGuid() };
+            await Reject(() => Insert("CatalogCouponRedemptions", duplicateRedemption), "23505", 2601, 2627);
+
+            const string balances = "TenantUsageBalances";
+            const string events = "TenantUsageEvents";
+            var scope = new { tenantId = tenant.Id, code = "fixture.quota", start = now, end = now.AddMonths(1) };
+            var predicate = $"{Q("TenantId")} = @tenantId AND {Q("CapabilityCode")} = @code AND {Q("PeriodStartUtc")} = @start";
+            await connection.ExecuteAsync($"INSERT INTO {Q(balances)} ({Q("TenantId")}, {Q("CapabilityCode")}, " +
+                $"{Q("PeriodStartUtc")}, {Q("PeriodEndUtc")}) VALUES (@tenantId, @code, @start, @end)", scope);
+
+            // Two independent transactions contend for a balance with only five units available.
+            // Test the relational atomic-update invariant, not the existing runtime T-SQL service.
+            var update = $"UPDATE {Q(balances)} SET {Q("ConsumedUnits")} = {Q("ConsumedUnits")} + 3 " +
+                $"WHERE {predicate} AND {Q("ConsumedUnits")} <= 2";
+            var append = $"INSERT INTO {Q(events)} ({Q("TenantId")}, {Q("CapabilityCode")}, {Q("PeriodStartUtc")}, " +
+                $"{Q("OperationKey")}, {Q("EventKind")}, {Q("Units")}, {Q("ActorUserId")}) " +
+                "VALUES (@tenantId, @code, @start, @operation, 'Consume', 3, @actor)";
+            async Task<int> Consume(string operation)
+            {
+                using var rival = database.CreateConnection();
+                rival.Open();
+                using var tx = rival.BeginTransaction();
+                var count = await rival.ExecuteAsync(update, scope, tx);
+                if (count == 1)
+                    await rival.ExecuteAsync(append, new { scope.tenantId, scope.code, scope.start, operation, actor }, tx);
+                tx.Commit();
+                return count;
+            }
+            var outcomes = await Task.WhenAll(Consume("operation-1"), Consume("operation-2"));
+            Assert.Equal(new[] { 0, 1 }, outcomes.OrderBy(x => x).ToArray());
+            Assert.Equal(3L, await connection.QuerySingleAsync<long>(
+                $"SELECT {Q("ConsumedUnits")} FROM {Q(balances)} WHERE {predicate}", scope));
+            var operation = await connection.QuerySingleAsync<string>(
+                $"SELECT {Q("OperationKey")} FROM {Q(events)} WHERE {predicate}", scope);
+            await Reject(() => connection.ExecuteAsync(append,
+                new { scope.tenantId, scope.code, scope.start, operation, actor }), "23505", 2601, 2627);
+            await Reject(() => connection.ExecuteAsync(
+                $"UPDATE {Q(events)} SET {Q("Units")} = 4 WHERE {predicate}", scope), "P0001", 51101);
+            await Reject(() => connection.ExecuteAsync(
+                $"DELETE FROM {Q(events)} WHERE {predicate}", scope), "P0001", 51101);
+            Assert.Equal(1, await connection.QuerySingleAsync<int>($"SELECT COUNT(*) FROM {Q(events)} WHERE {predicate}", scope));
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
     private static async Task AssertAppendOnlyLedgers(DatabaseConfiguration database)
     {
         // Fixed identifiers from historical migrations; only values are parameters.
