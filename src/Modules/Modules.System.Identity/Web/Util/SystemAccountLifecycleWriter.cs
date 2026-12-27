@@ -2,7 +2,6 @@ using System.Data;
 using System.Net.Mail;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
@@ -18,7 +17,7 @@ public sealed class SystemAccountMutationConflictException : Exception { }
 /// <summary>
 /// FR-14B-3: explicit, System-only profile, suspension/resumption and lock
 /// lifecycle. No generic User mapping, password mutation or client TenantId.
-/// Uses raw SQL version CAS + transaction-bound append-only audit, not an
+/// Uses explicit provider-neutral version CAS + transaction-bound append-only audit, not an
 /// unconfigured EF concurrency stamp. The privileged gateway revalidates the
 /// actor immediately before the mutation within the same serializable tx.
 /// </summary>
@@ -106,44 +105,22 @@ public static class SystemAccountLifecycleWriter
         ClaimsPrincipal actor, Guid targetId, bool enabled,
         CancellationToken ct = default)
     {
-        if (!enabled || !db.Database.IsSqlServer())
+        if (!enabled || !SystemAccountFirstLoginSql.Supports(db))
             throw new UnauthorizedAccessException();
         _ = ActorId(actor, targetId);
         using var scope = await gateway.BeginAsync(actor, cancellationToken: ct);
         return View(await TargetAsync(db, targetId, ct));
     }
 
-    private static Task AuditAsync(IdentityDbContext db, Guid actorId,
-        User previous, string action, string fields, string newVersion,
-        bool isActive, bool locked, CancellationToken ct)
-        => db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[SystemAccountLifecycleAuditEntries]
-                ([Id],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc],
-                 [ChangedFields],[PreviousIsActive],[CurrentIsActive],
-                 [PreviousIsLockedOut],[CurrentIsLockedOut],
-                 [PreviousVersion],[CurrentVersion])
-            VALUES ({Guid.NewGuid()},{actorId},{previous.Id},{action},
-                SYSUTCDATETIME(),{fields},{previous.IsActive},{isActive},
-                {previous.IsLockedOut},{locked},
-                {previous.ConcurrencyStamp},{newVersion})
-            """, ct);
+    private static Task AuditAsync(IdentityDbContext db, Guid actorId, User previous,
+        string action, string fields, string newVersion, bool isActive, bool locked, CancellationToken ct)
+        => SystemAccountLifecyclePersistence.AuditAsync(db, actorId, previous, action, fields, newVersion, isActive, locked, ct);
 
-    private static async Task RevokePendingProofsAsync(
-        IdentityDbContext db, Guid targetId, CancellationToken ct)
+    private static async Task RevokePendingProofsAsync(IdentityDbContext db, Guid targetId, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE [dbo].[SystemAccountTemporaryCredentials]
-            SET [RevokedAtUtc]={now}
-            WHERE [TargetUserId]={targetId} AND [UsedAtUtc] IS NULL
-              AND [RevokedAtUtc] IS NULL
-            """, ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE [dbo].[SystemAccountFirstLoginChallenges]
-            SET [RevokedAtUtc]={now}
-            WHERE [TargetUserId]={targetId} AND [UsedAtUtc] IS NULL
-              AND [RevokedAtUtc] IS NULL
-            """, ct);
+        await SystemAccountFirstLoginSql.RevokeTemporaryCredentialsAsync(db, targetId, now, ct);
+        await SystemAccountFirstLoginSql.RevokeFirstLoginChallengesAsync(db, targetId, now, ct);
     }
 
     public static async Task<AccountView> ProfileAsync(
@@ -151,7 +128,7 @@ public static class SystemAccountLifecycleWriter
         ClaimsPrincipal actor, Guid targetId, ProfileRequest? input,
         bool enabled, CancellationToken ct = default)
     {
-        if (!enabled || !db.Database.IsSqlServer())
+        if (!enabled || !SystemAccountFirstLoginSql.Supports(db))
             throw new UnauthorizedAccessException();
         var actorId = ActorId(actor, targetId);
         var fields = Validate(input);
@@ -181,16 +158,9 @@ public static class SystemAccountLifecycleWriter
             // Claims/email may have changed; invalidate all prior sessions.
             var stamp = Guid.NewGuid().ToString("N");
             var now = DateTime.UtcNow;
-            var modified = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Users]
-                SET [FirstName]={fields.FirstName}, [LastName]={fields.LastName},
-                    [Email]={fields.Email}, [NormalizedEmail]={fields.NormalizedEmail},
-                    [EmailConfirmed]={target.Email == fields.Email && target.EmailConfirmed},
-                    [SecurityStamp]={stamp},
-                    [ConcurrencyStamp]={version}, [LastModifiedAt]={now}
-                WHERE [Id]={target.Id} AND [TenantId] IS NULL AND [UserType]={(byte)UserType.System}
-                  AND [ConcurrencyStamp]={input.ExpectedVersion}
-                """, ct);
+            var modified = await SystemAccountLifecyclePersistence.ProfileAsync(db, target,
+                input.ExpectedVersion!, fields.FirstName, fields.LastName, fields.Email,
+                fields.NormalizedEmail, stamp, version, now, ct);
             if (modified != 1) throw new SystemAccountMutationConflictException();
             if (!target.IsActive)
                 await RevokePendingProofsAsync(db, target.Id, ct);
@@ -207,7 +177,7 @@ public static class SystemAccountLifecycleWriter
         ClaimsPrincipal actor, Guid targetId, StateRequest? input,
         bool enabled, CancellationToken ct = default)
     {
-        if (!enabled || !db.Database.IsSqlServer())
+        if (!enabled || !SystemAccountFirstLoginSql.Supports(db))
             throw new UnauthorizedAccessException();
         var actorId = ActorId(actor, targetId);
         RequireVersion(input?.ExpectedVersion);
@@ -232,24 +202,15 @@ public static class SystemAccountLifecycleWriter
             // bypass FR-14B-2B. Re-activation requires prior temp_activated
             // audit proving that the permanent password was set in the
             // reviewed one-time System first-login protocol.
-            if (input.IsActive && await db.Database.SqlQueryRaw<int>(
-                """
-                SELECT COUNT(*) AS [Value] FROM [dbo].[SystemAccountLifecycleAuditEntries]
-                WHERE [TargetUserId]={0} AND [Action]='temp_activated'
-                """, target.Id).SingleAsync(ct) == 0)
+            if (input.IsActive && !await SystemAccountFirstLoginSql.HasActivatedAsync(db, target.Id, ct))
                 throw new UnauthorizedAccessException(
                     "Pending System accounts cannot be directly activated.");
 
             var version = Guid.NewGuid().ToString("N");
             var stamp = Guid.NewGuid().ToString("N");
             var now = DateTime.UtcNow;
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Users]
-                SET [IsActive]={input.IsActive}, [SecurityStamp]={stamp},
-                    [ConcurrencyStamp]={version}, [LastModifiedAt]={now}
-                WHERE [Id]={target.Id} AND [TenantId] IS NULL AND [UserType]={(byte)UserType.System}
-                  AND [ConcurrencyStamp]={input.ExpectedVersion}
-                """, ct);
+            var affected = await SystemAccountLifecyclePersistence.StateAsync(db, target.Id,
+                input.ExpectedVersion!, input.IsActive, stamp, version, now, ct);
             if (affected != 1) throw new SystemAccountMutationConflictException();
             if (!input.IsActive) await RevokePendingProofsAsync(db, target.Id, ct);
             await AuditAsync(db, actorId, target,
@@ -266,7 +227,7 @@ public static class SystemAccountLifecycleWriter
         ClaimsPrincipal actor, Guid targetId, LockRequest? input,
         bool enabled, CancellationToken ct = default)
     {
-        if (!enabled || !db.Database.IsSqlServer())
+        if (!enabled || !SystemAccountFirstLoginSql.Supports(db))
             throw new UnauthorizedAccessException();
         var actorId = ActorId(actor, targetId);
         RequireVersion(input?.ExpectedVersion);
@@ -303,15 +264,8 @@ public static class SystemAccountLifecycleWriter
             // future LockoutEndUtc. A bare IsLockedOut=true does NOT lock.
             var lockEnd = input.IsLockedOut ? now.AddYears(50) : (DateTime?)null;
             var failures = input.IsLockedOut ? target.AccessFailedCount : 0;
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Users]
-                SET [IsLockedOut]={input.IsLockedOut},
-                    [LockoutEndUtc]={lockEnd}, [AccessFailedCount]={failures},
-                    [SecurityStamp]={stamp}, [ConcurrencyStamp]={version},
-                    [LastModifiedAt]={now}
-                WHERE [Id]={target.Id} AND [TenantId] IS NULL AND [UserType]={(byte)UserType.System}
-                  AND [ConcurrencyStamp]={input.ExpectedVersion}
-                """, ct);
+            var affected = await SystemAccountLifecyclePersistence.LockAsync(db, target.Id,
+                input.ExpectedVersion!, input.IsLockedOut, lockEnd, failures, stamp, version, now, ct);
             if (affected != 1) throw new SystemAccountMutationConflictException();
             if (input.IsLockedOut) await RevokePendingProofsAsync(db, target.Id, ct);
             await AuditAsync(db, actorId, target, input.IsLockedOut ? "locked" : "unlocked",

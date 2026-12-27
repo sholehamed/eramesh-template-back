@@ -1736,18 +1736,94 @@ public sealed class ProviderContractTests
             Assert.Equal(2, actions.Count(x => x == "temp_verified"));
             Assert.Equal(1, actions.Count(x => x == "temp_activated"));
 
-            // Once activated, a subsequently suspended account is not a new
-            // pending identity. Initial-password issuance must not be a reset.
-            await connection.ExecuteAsync(
-                $"UPDATE {Q("Users")} SET {Q("IsActive")}=@active WHERE {Q("Id")}=@target",
-                new { active = false, target = account.Id });
+            // Exercise the existing versioned System lifecycle on both engines.
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, account.Id, false));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, admin.Id, true));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, foreign.Id, true));
+            var lifecycle = await SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, account.Id, true);
+            Assert.Equal(activated.ConcurrencyStamp, lifecycle.Version);
+            var modified = await SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, account.Id,
+                new("Changed", "System", "changed@example.test", lifecycle.Version), true);
+            Assert.NotEqual(lifecycle.Version, modified.Version);
+            Assert.Equal("changed@example.test", modified.Email);
+            Assert.Equal(account.UserName, modified.UserName);
+            await Assert.ThrowsAsync<SystemAccountMutationConflictException>(() =>
+                SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, account.Id,
+                    new("Again", "System", "again@example.test", lifecycle.Version), true));
+            var duplicate = await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, account.Id,
+                    new("Changed", "System", admin.Email, modified.Version), true));
+            Assert.NotNull(duplicate);
+            var changedUser = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == account.Id);
+            Assert.Equal(modified.Version, changedUser.ConcurrencyStamp);
+            Assert.Equal("CHANGED@EXAMPLE.TEST", changedUser.NormalizedEmail);
+            Assert.NotEqual(activated.SecurityStamp, changedUser.SecurityStamp);
+            Assert.Equal(activated.PasswordHash, changedUser.PasswordHash);
+            Assert.False(changedUser.EmailConfirmed);
+            var unchanged = await SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, account.Id,
+                new("Changed", "System", "changed@example.test", modified.Version), true);
+            Assert.Equal(modified.Version, unchanged.Version);
+            var locked = await SystemAccountLifecycleWriter.LockAsync(db, gateway, actor, account.Id,
+                new(true, unchanged.Version), true);
+            Assert.True(locked.IsLockedOut);
+            Assert.NotEqual(unchanged.Version, locked.Version);
+            Assert.True((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == account.Id)).LockoutEndUtc > DateTime.UtcNow.AddYears(10));
+            var unlocked = await SystemAccountLifecycleWriter.LockAsync(db, gateway, actor, account.Id,
+                new(false, locked.Version), true);
+            Assert.False(unlocked.IsLockedOut);
+            Assert.Null((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == account.Id)).LockoutEndUtc);
+            var suspended = await SystemAccountLifecycleWriter.StateAsync(db, gateway, actor, account.Id,
+                new(false, unlocked.Version), true);
+            Assert.False(suspended.IsActive);
+            await Assert.ThrowsAsync<SystemAccountMutationConflictException>(() =>
+                SystemAccountLifecycleWriter.StateAsync(db, gateway, actor, account.Id,
+                    new(true, unlocked.Version), true));
+            // Once activated, suspension is not a new pending account or reset.
             await Assert.ThrowsAsync<SystemFirstLoginTargetException>(() =>
                 SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true));
             Assert.Equal(3, await connection.QuerySingleAsync<int>(
                 $"SELECT CAST(COUNT(*) AS int) FROM {ledger} WHERE {where} AND {Q("Action")}='temp_issued'", args));
+            var resumed = await SystemAccountLifecycleWriter.StateAsync(db, gateway, actor, account.Id,
+                new(true, suspended.Version), true);
+            Assert.True(resumed.IsActive);
+            Assert.NotEqual(suspended.Version, resumed.Version);
+            foreach (var action in new[] { "profile_updated", "locked", "unlocked", "suspended", "reactivated" })
+                Assert.Equal(1, await connection.QuerySingleAsync<int>(
+                    $"SELECT CAST(COUNT(*) AS int) FROM {ledger} WHERE {where} AND {Q("Action")}=@action",
+                    new { target = account.Id, action }));
+            var profileAudit = await connection.QuerySingleAsync<string>(
+                $"SELECT {Q("ChangedFields")} FROM {ledger} WHERE {where} AND {Q("Action")}='profile_updated'", args);
+            Assert.Equal("firstName,email", profileAudit);
+            // Reject the final audit insert, after CAS; the profile and stamps must roll back.
+            await connection.ExecuteAsync(database.Provider == DatabaseProvider.PostgreSql
+                ? $"ALTER TABLE {ledger} ADD CONSTRAINT ck_test_no_profile CHECK ({Q("Action")} <> 'profile_updated') NOT VALID"
+                : $"ALTER TABLE {ledger} WITH NOCHECK ADD CONSTRAINT ck_test_no_profile CHECK ({Q("Action")} <> 'profile_updated')");
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, account.Id,
+                    new("Rollback", "System", "rollback-profile@example.test", resumed.Version), true));
+            var afterRollback = await SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, account.Id, true);
+            Assert.Equal(resumed.Version, afterRollback.Version);
+            Assert.Equal(resumed.Email, afterRollback.Email);
+            await connection.ExecuteAsync($"ALTER TABLE {ledger} DROP CONSTRAINT ck_test_no_profile");
 
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
+            var pendingView = await SystemAccountLifecycleWriter.ReadAsync(db, gateway, actor, rollback.Id, true);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemAccountLifecycleWriter.StateAsync(db, gateway, actor, rollback.Id, new(true, pendingView.Version), true));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SystemAccountLifecycleWriter.LockAsync(db, gateway, actor, rollback.Id, new(true, pendingView.Version), true));
+            var beforeChange = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, rollback.Id, true);
+            SystemFirstLoginWriter.StartResult beforeChangeProof;
+            await using (var anonymous = new IdentityDbContext(options.Options, new TenantContext()))
+                beforeChangeProof = await SystemFirstLoginWriter.StartAsync(anonymous, hasher, new(rollback.UserName, beforeChange.TemporaryPassword));
+            var editedPending = await SystemAccountLifecycleWriter.ProfileAsync(db, gateway, actor, rollback.Id,
+                new("Edited", "System", "rollback-updated@example.test", pendingView.Version), true);
+            Assert.False(editedPending.IsActive);
+            await Assert.ThrowsAsync<SystemFirstLoginValidationException>(() => Complete(new(beforeChangeProof.Challenge, password)));
             var rollbackIssued = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, rollback.Id, true);
             SystemFirstLoginWriter.StartResult rollbackProof;
             await using (var anonymous = new IdentityDbContext(options.Options, new TenantContext()))
