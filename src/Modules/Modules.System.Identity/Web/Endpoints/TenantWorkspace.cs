@@ -517,7 +517,7 @@ public static class TenantWorkspace
     public sealed record DirectoryPage<T>(IReadOnlyList<T> Items, int Page, bool HasNext)
     {
         // Only returned by endpoints that explicitly calculate an exact count.
-        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public int? TotalCount { get; init; }
     }
     public sealed record WorkspaceMemberDto(
