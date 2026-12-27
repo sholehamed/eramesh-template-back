@@ -231,3 +231,6 @@ One provider-neutral EF read projection and existing serializable, audit-bound G
 
 ### F06.02 — Platform grant ledger read parity
 Existing SQL-owned ledger; fixed SQL Server / PostgreSQL count and bounded page commands in IdentityAuditSql, typed GUID/string/int parameters and redacted tracing, explicit Master scope plus live actor in one Serializable transaction. UTC, textual GUID tie-breaker, null/false/true preserved. Shared real provider fixture verifies actual grant events and synthetic foreign scope exclusion, no changes to ledger DDL or writes. CI pending, no deployment certification.
+
+### F06.02 — Additional System audit ledgers
+Existing SystemAccountLifecycleAuditEntries and PlatformAccessDenialAuditEntries; reuse typed SQL Server/PostgreSQL paging/count transaction and fixed allowlisted ledger metadata. Explicit Master scope on denial/grant; dedicated System-only lifecycle ledger has no TenantId. Preserve historical IDs and nullable state/actor fields, no raw request or credential data. Shared actual provider tests cover existing writer output and synthetic foreign denial exclusion; no DDL or dependency change. Pending CI and live E2E.
