@@ -12,7 +12,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence;
 /// <summary>Fixed, tenant-scoped SQL for the SQL-owned Identity audit ledgers.</summary>
 internal static class IdentityAuditSql
 {
-    internal enum Query { MemberTimeline, GroupTimeline, GroupIntegrity }
+    internal enum Query { MemberTimeline, GroupTimeline, GroupIntegrity, RoleTimeline }
 
     public static bool Supports(IdentityDbContext db) =>
         db.Database.IsSqlServer() || db.Database.IsNpgsql();
@@ -25,7 +25,7 @@ internal static class IdentityAuditSql
         cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
         cmd.CommandText = db.Database.IsNpgsql() ? PostgreSql(query) : SqlServer(query);
         ProviderDbCommand.AddParameter(cmd, "@tenantId", DbType.Guid, tenantId);
-        ProviderDbCommand.AddParameter(cmd, query == Query.MemberTimeline ? "@memberId" : "@groupId",
+        ProviderDbCommand.AddParameter(cmd, query switch { Query.MemberTimeline => "@memberId", Query.RoleTimeline => "@roleId", _ => "@groupId" },
             DbType.Guid, (object?)subjectId ?? DBNull.Value);
         if (query != Query.GroupIntegrity)
         {
@@ -195,6 +195,51 @@ internal static class IdentityAuditSql
             ORDER BY e.[OccurredAtUtc] DESC, CONVERT(char(36), e.[Id]) COLLATE Latin1_General_100_BIN2 DESC
             OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
             """,
+        Query.RoleTimeline => """
+            WITH [events] AS
+            (
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'role' AS nvarchar(24)) AS [Category],
+                    CAST(NULL AS uniqueidentifier) AS [TargetUserId], CAST(NULL AS uniqueidentifier) AS [GroupId], CAST(NULL AS uniqueidentifier) AS [PermissionId], CAST(NULL AS nvarchar(100)) AS [PermissionCode], CAST(NULL AS nvarchar(100)) AS [RoleName],
+                    [PreviousName], [CurrentName], [PreviousActive], [CurrentActive]
+                FROM [dbo].[TenantRoleChangeAuditEntries]
+                WHERE [TenantId] = @tenantId AND [RoleId] = @roleId
+                UNION ALL
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'role_permission' AS nvarchar(24)),
+                    CAST(NULL AS uniqueidentifier), CAST(NULL AS uniqueidentifier), [PermissionId], [PermissionCode], CAST(NULL AS nvarchar(100)),
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS nvarchar(100)), CAST(NULL AS bit), CAST(NULL AS bit)
+                FROM [dbo].[TenantRoleGrantAuditEntries]
+                WHERE [TenantId] = @tenantId AND [RoleId] = @roleId
+                UNION ALL
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'member_role' AS nvarchar(24)),
+                    [TargetUserId], CAST(NULL AS uniqueidentifier), CAST(NULL AS uniqueidentifier), CAST(NULL AS nvarchar(100)), [RoleName],
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS nvarchar(100)), CAST(NULL AS bit), CAST(NULL AS bit)
+                FROM [dbo].[TenantMemberRoleAuditEntries]
+                WHERE [TenantId] = @tenantId AND [RoleId] = @roleId
+                UNION ALL
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'group_role' AS nvarchar(24)),
+                    CAST(NULL AS uniqueidentifier), [GroupId], CAST(NULL AS uniqueidentifier), CAST(NULL AS nvarchar(100)), [RoleName],
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS nvarchar(100)), CAST(NULL AS bit), CAST(NULL AS bit)
+                FROM [dbo].[TenantGroupRoleAuditEntries]
+                WHERE [TenantId] = @tenantId AND [RoleId] = @roleId
+            )
+            SELECT e.[Id], e.[Category], e.[Action], e.[OccurredAtUtc],
+                e.[ActorUserId], actor.[UserName], e.[TargetUserId], target.[UserName],
+                e.[GroupId], grp.[Name], e.[PermissionId], e.[PermissionCode],
+                e.[RoleName], e.[PreviousName], e.[CurrentName], e.[PreviousActive], e.[CurrentActive]
+            FROM [events] e
+            LEFT JOIN [dbo].[Users] actor
+              ON actor.[Id] = e.[ActorUserId] AND actor.[TenantId] = @tenantId
+            LEFT JOIN [dbo].[Users] target
+              ON target.[Id] = e.[TargetUserId] AND target.[TenantId] = @tenantId
+            LEFT JOIN [dbo].[Groups] grp
+              ON grp.[Id] = e.[GroupId] AND grp.[TenantId] = @tenantId
+            ORDER BY e.[OccurredAtUtc] DESC, CONVERT(char(36), e.[Id]) COLLATE Latin1_General_100_BIN2 DESC, e.[Category]
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
         Query.GroupTimeline => """
             WITH [events] AS
             (
@@ -312,6 +357,51 @@ internal static class IdentityAuditSql
             LEFT JOIN "Users" target
               ON target."Id" = e."TargetUserId" AND target."TenantId" = @tenantId
             ORDER BY e."OccurredAtUtc" DESC, CAST(e."Id" AS text) COLLATE "C" DESC
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
+        Query.RoleTimeline => """
+            WITH "events" AS
+            (
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('role' AS varchar(24)) AS "Category",
+                    CAST(NULL AS uuid) AS "TargetUserId", CAST(NULL AS uuid) AS "GroupId", CAST(NULL AS uuid) AS "PermissionId", CAST(NULL AS varchar(100)) AS "PermissionCode", CAST(NULL AS varchar(100)) AS "RoleName",
+                    "PreviousName", "CurrentName", "PreviousActive", "CurrentActive"
+                FROM "TenantRoleChangeAuditEntries"
+                WHERE "TenantId" = @tenantId AND "RoleId" = @roleId
+                UNION ALL
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('role_permission' AS varchar(24)),
+                    CAST(NULL AS uuid), CAST(NULL AS uuid), "PermissionId", "PermissionCode", CAST(NULL AS varchar(100)),
+                    CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)), CAST(NULL AS boolean), CAST(NULL AS boolean)
+                FROM "TenantRoleGrantAuditEntries"
+                WHERE "TenantId" = @tenantId AND "RoleId" = @roleId
+                UNION ALL
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('member_role' AS varchar(24)),
+                    "TargetUserId", CAST(NULL AS uuid), CAST(NULL AS uuid), CAST(NULL AS varchar(100)), "RoleName",
+                    CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)), CAST(NULL AS boolean), CAST(NULL AS boolean)
+                FROM "TenantMemberRoleAuditEntries"
+                WHERE "TenantId" = @tenantId AND "RoleId" = @roleId
+                UNION ALL
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('group_role' AS varchar(24)),
+                    CAST(NULL AS uuid), "GroupId", CAST(NULL AS uuid), CAST(NULL AS varchar(100)), "RoleName",
+                    CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)), CAST(NULL AS boolean), CAST(NULL AS boolean)
+                FROM "TenantGroupRoleAuditEntries"
+                WHERE "TenantId" = @tenantId AND "RoleId" = @roleId
+            )
+            SELECT e."Id", e."Category", e."Action", e."OccurredAtUtc",
+                e."ActorUserId", actor."UserName", e."TargetUserId", target."UserName",
+                e."GroupId", grp."Name", e."PermissionId", e."PermissionCode",
+                e."RoleName", e."PreviousName", e."CurrentName", e."PreviousActive", e."CurrentActive"
+            FROM "events" e
+            LEFT JOIN "Users" actor
+              ON actor."Id" = e."ActorUserId" AND actor."TenantId" = @tenantId
+            LEFT JOIN "Users" target
+              ON target."Id" = e."TargetUserId" AND target."TenantId" = @tenantId
+            LEFT JOIN "Groups" grp
+              ON grp."Id" = e."GroupId" AND grp."TenantId" = @tenantId
+            ORDER BY e."OccurredAtUtc" DESC, CAST(e."Id" AS text) COLLATE "C" DESC, e."Category"
             OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
             """,
         Query.GroupTimeline => """
