@@ -45,12 +45,23 @@ public static class TenantWorkspace
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", GetBranches)
             .RequireAuthorization()
+            .Produces<List<WorkspaceBranchDto>>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
             .WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", CreateBranch)
             .RequireAuthorization()
+            .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesValidationProblem()
             .WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}", UpdateBranch)
             .RequireAuthorization()
+            .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesValidationProblem()
             .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/ui-access/me", GetCurrentUiAccess)
             .RequireAuthorization().WithTags("Tenant Workspace");
@@ -275,6 +286,7 @@ public static class TenantWorkspace
             .Where(b => b.TenantId == tenantId)
             .OrderByDescending(b => b.IsMain)
             .ThenBy(b => b.Name)
+            .ThenBy(b => b.Id)
             .Select(b => new WorkspaceBranchDto(
                 b.Id, b.Name, b.City, b.Address, b.Phone, b.IsMain))
             .ToListAsync(cancellationToken);
