@@ -530,7 +530,11 @@ public static class TenantWorkspace
         public bool? CanModify { get; init; }
     }
     public sealed record WorkspaceGroupDto(
-        Guid Id, string Name, string? Description, bool IsActive, string Version = "");
+        Guid Id, string Name, string? Description, bool IsActive, string Version = "")
+    {
+        [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public bool? CanModify { get; init; }
+    }
     private const int DirectoryPageSize = 20;
 
     public static async Task<IResult> GetMembers(
@@ -1289,27 +1293,39 @@ public static class TenantWorkspace
 
     public static async Task<IResult> GetGroups(
         ITenantContext current, IdentityDbContext db, HttpContext http,
-        int page = 1, CancellationToken ct = default)
+        int page = 1, CancellationToken ct = default, Guid? groupId = null)
     {
         http.Response.Headers.CacheControl = "no-store";
         if (!await TenantWorkspacePermissionEvaluator.AllowsAsync(
                 current, db, TenantWorkspacePermissionCatalog.GroupsRead, ct))
             return DeniedAfterAuthentication();
-        if (page < 1 || page > 1000) return Results.BadRequest();
+        if (page < 1 || page > 1000 || groupId == Guid.Empty) return Results.BadRequest();
 
         var tenantId = current.ActiveTenantId!.Value;
-        var rows = await db.Groups.AsNoTracking()
-            .Where(g => g.TenantId == tenantId)
-            .OrderBy(g => g.Name).ThenBy(g => g.Id)
+        var query = db.Groups.AsNoTracking().Where(g => g.TenantId == tenantId);
+        if (groupId is Guid requestedId)
+            query = query.Where(g => g.Id == requestedId);
+        var totalCount = await query.CountAsync(ct);
+        var rows = await query.OrderBy(g => g.Name).ThenBy(g => g.Id)
             .Skip((page - 1) * DirectoryPageSize)
             .Take(DirectoryPageSize + 1)
             .Select(g => new { g.Id, g.Name, g.Description, g.IsActive, g.RowVersion })
             .ToListAsync(ct);
+        var items = rows.Take(DirectoryPageSize)
+            .Select(g => new WorkspaceGroupDto(g.Id, g.Name, g.Description,
+                g.IsActive, g.RowVersion is { Length: > 0 }
+                    ? Convert.ToBase64String(g.RowVersion) : ""))
+            .ToArray();
+        // Detail eligibility is advisory; every write revalidates the live actor and target.
+        if (groupId.HasValue && items.Length == 1)
+        {
+            var canWrite = await TenantGroupLifecycleWriter.CanWriteAsync(
+                current, db, TenantWorkspacePermissionCatalog.GroupsUpdate, ct) ||
+                await TenantGroupLifecycleWriter.CanWriteAsync(
+                    current, db, TenantWorkspacePermissionCatalog.GroupsChangeState, ct);
+            items[0] = items[0] with { CanModify = canWrite && !string.IsNullOrEmpty(items[0].Version) };
+        }
         return Results.Ok(new DirectoryPage<WorkspaceGroupDto>(
-            rows.Take(DirectoryPageSize)
-                .Select(g => new WorkspaceGroupDto(g.Id, g.Name, g.Description,
-                    g.IsActive, g.RowVersion is { Length: > 0 }
-                        ? Convert.ToBase64String(g.RowVersion) : ""))
-                .ToArray(), page, rows.Count > DirectoryPageSize));
+            items, page, rows.Count > DirectoryPageSize) { TotalCount = totalCount });
     }
 }
