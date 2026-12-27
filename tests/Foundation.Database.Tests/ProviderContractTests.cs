@@ -1234,6 +1234,25 @@ public sealed class ProviderContractTests
                 await TenantWorkspace.GetGroupRoles(current, db, new DefaultHttpContext(), group.Id)).Value!;
             Assert.Equal(groupRoleVersion, assignedGroupRoles.Version);
             Assert.True(Assert.Single(assignedGroupRoles.Items).Assigned);
+            // The explanatory report must work on both real relational providers, using the same evaluator.
+            var groupReport = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberEffectivePermissionReader.Report>>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), member.Id)).Value!;
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, groupReport.Items.Count);
+            var inherited = Assert.Single(groupReport.Items.Where(x => x.Code == code));
+            Assert.True(inherited.Allowed);
+            Assert.Equal("group_role", inherited.Decision);
+            Assert.Equal(group.Id, Assert.Single(inherited.Sources).GroupId);
+            Assert.Equal(role.Id, inherited.Sources[0].RoleId);
+            var ownerReport = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberEffectivePermissionReader.Report>>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), actor.Id)).Value!;
+            Assert.True(ownerReport.IsOwner);
+            Assert.Contains(ownerReport.Items.Single(x => x.Code == code).Sources, x => x.Kind == "owner_fallback");
+            var nonOwner = new TenantContext();
+            nonOwner.InitializeTenant(member.Id, own.Id, [own.Id], [own.Id], own.Id);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMemberEffectivePermissions(nonOwner, db, new DefaultHttpContext(), actor.Id)).StatusCode);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), Guid.NewGuid())).StatusCode);
             var memberVersion = Convert.ToBase64String(await db.Users.AsNoTracking().Where(x => x.Id == member.Id).Select(x => x.RowVersion).SingleAsync());
             var memberMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
                 await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
@@ -1254,6 +1273,28 @@ public sealed class ProviderContractTests
                 await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
             Assert.Equal(assignedVersion, assignedMatrix.Version);
             Assert.True(Assert.Single(assignedMatrix.Roles).Assigned);
+            var combinedReport = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberEffectivePermissionReader.Report>>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), member.Id)).Value!;
+            var combined = combinedReport.Items.Single(x => x.Code == code);
+            Assert.True(combined.Allowed);
+            Assert.Equal("role", combined.Decision);
+            Assert.Contains(combined.Sources, x => x.Kind == "role" && x.RoleId == role.Id);
+            Assert.Contains(combined.Sources, x => x.Kind == "group_role" && x.GroupId == group.Id);
+            // Synthetic setup-only override: direct deny must beat the two inherited paths.
+            var reportPermissionId = await setup.Permissions.Where(x => x.Code == code).Select(x => x.Id).SingleAsync();
+            var directDeny = new UserPermission(Guid.NewGuid()) { TenantId = own.Id, UserId = member.Id, PermissionId = reportPermissionId, IsGranted = false };
+            setup.UserPermissions.Add(directDeny);
+            await setup.SaveChangesAsync();
+            var deniedReport = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberEffectivePermissionReader.Report>>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), member.Id)).Value!;
+            var deniedDecision = deniedReport.Items.Single(x => x.Code == code);
+            Assert.False(deniedDecision.Allowed);
+            Assert.Equal("direct_deny", deniedDecision.Decision);
+            Assert.Contains(deniedDecision.Sources, x => x.Kind == "direct_deny");
+            Assert.Contains(deniedDecision.Sources, x => x.Kind == "group_role");
+            Assert.Contains(deniedDecision.Sources, x => x.Kind == "role");
+            setup.UserPermissions.Remove(directDeny);
+            await setup.SaveChangesAsync();
             await Assert.ThrowsAsync<TenantMemberRoleConflictException>(() =>
                 TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, []), default, scope));
             Assert.Single(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id && x.UserId == member.Id).ToListAsync());
@@ -1269,6 +1310,10 @@ public sealed class ProviderContractTests
             Assert.Empty(await db.UserRoles.AsNoTracking().Where(x => x.UserId == member.Id).ToListAsync());
             Assert.Empty(await db.GroupRoles.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
             Assert.Empty(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
+            var revokedReport = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberEffectivePermissionReader.Report>>(
+                await TenantWorkspace.GetMemberEffectivePermissions(current, db, new DefaultHttpContext(), member.Id)).Value!;
+            Assert.False(revokedReport.Items.Single(x => x.Code == code).Allowed);
+            Assert.Empty(revokedReport.Items.Single(x => x.Code == code).Sources);
             Assert.False((await TenantRoleLifecycleWriter.ChangeStateAsync(current, db, role.Id, new(false, revokedGrant))).IsActive);
             var inactiveMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
                 await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
