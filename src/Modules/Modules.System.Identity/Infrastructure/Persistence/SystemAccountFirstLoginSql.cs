@@ -15,7 +15,7 @@ internal static class SystemAccountFirstLoginSql
 {
     internal static bool Supports(IdentityDbContext db) => db.Database.IsSqlServer() || db.Database.IsNpgsql();
 
-    private static DbCommand Command(IdentityDbContext db, string sqlServer, string postgreSql)
+    internal static DbCommand Command(IdentityDbContext db, string sqlServer, string postgreSql)
     {
         if (!Supports(db)) throw new NotSupportedException("Unsupported System lifecycle provider.");
         var tx = db.Database.CurrentTransaction?.GetDbTransaction()

@@ -80,10 +80,8 @@ public class Admins : EndpointGroupBase
         catch (SystemAccountMutationValidationException) { return Results.BadRequest(); }
         catch (UnauthorizedAccessException) { return Results.Forbid(); }
         catch (SystemAccountMutationConflictException) { return Results.Conflict(); }
-        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is 2601 or 2627)
-        {
-            return Results.Conflict();
-        }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e) || SystemAccountFirstLoginSql.IsDuplicate(e))
+        { return Results.Conflict(); }
     }
 
     public async Task<IResult> SetSystemAccountState(
@@ -102,6 +100,8 @@ public class Admins : EndpointGroupBase
         catch (SystemAccountMutationValidationException) { return Results.BadRequest(); }
         catch (UnauthorizedAccessException) { return Results.Forbid(); }
         catch (SystemAccountMutationConflictException) { return Results.Conflict(); }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e) || SystemAccountFirstLoginSql.IsDuplicate(e))
+        { return Results.Conflict(); }
     }
 
     public async Task<IResult> SetSystemAccountLock(
@@ -120,6 +120,8 @@ public class Admins : EndpointGroupBase
         catch (SystemAccountMutationValidationException) { return Results.BadRequest(); }
         catch (UnauthorizedAccessException) { return Results.Forbid(); }
         catch (SystemAccountMutationConflictException) { return Results.Conflict(); }
+        catch (Exception e) when (SystemAccountFirstLoginSql.IsSerializationAbort(e) || SystemAccountFirstLoginSql.IsDuplicate(e))
+        { return Results.Conflict(); }
     }
 
     /// <summary>
