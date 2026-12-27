@@ -1069,7 +1069,7 @@ public sealed class TenantWriteIsolationSqlServerTests
                 PasswordHash = "test-only", SecurityStamp = "test-only"
             };
             var superAdmin = new Role(masterId, "superadmin", "Reserved bootstrap role");
-            var operatorRole = new Role(masterId, "operator", "Normal platform role");
+            var operatorRole = new Role(masterId, "operator", "Normal platform role") { Scope = RoleScope.System };
             var foreignRole = new Role(foreign.Id, "tenant-operator", "Foreign role");
             var adminMembership = new UserRole(masterId, actor.Id, superAdmin.Id);
             var group = new Group { TenantId = masterId, Name = "Operators", NormalizedName = "OPERATORS" };

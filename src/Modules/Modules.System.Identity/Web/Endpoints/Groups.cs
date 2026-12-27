@@ -31,6 +31,7 @@ namespace Groups.System.Identity.Web.Endpoints
                 .MapPatch(GroupChangeState, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.CHANGE-STATE", "groups", "GROUPS.CHANGE-STATE", "GroupChangeState"))
                 .MapPost(AddGroupMembers, "{GroupId}/addmembers", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.ADD-MEMBERS", "groups", "GROUPS.MANAGE-MEMBERS", "AddGroupMembers"))
                 .MapDelete(RemoveGroupMember, "{groupId:guid}/members/{userId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.REMOVE-MEMBER", "groups", "GROUPS.MANAGE-MEMBERS", "RemoveGroupMember"))
+                .MapGet(RoleCatalog, "{groupId:guid}/roles", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.ROLE-LIST", "groups", "GROUPS.ASSIGN-ROLE", "Read scoped System group roles"))
                 .MapPut(GrantGroupRole, "{groupId:guid}/roles/{roleId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.GRANT-ROLE", "groups", "GROUPS.ASSIGN-ROLE", "GrantGroupRole"))
                 .MapDelete(RevokeGroupRole, "{groupId:guid}/roles/{roleId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.REVOKE-ROLE", "groups", "GROUPS.ASSIGN-ROLE", "RevokeGroupRole"))
             ;
@@ -41,6 +42,16 @@ namespace Groups.System.Identity.Web.Endpoints
         {
             http.Response.Headers.CacheControl = "no-store";
             try { return TypedResults.Ok(await PlatformGroupMemberCatalog.ReadAsync(db, gateway, http.User, groupId, pageNumber, pageSize, search, ct)); }
+            catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+            catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
+        }
+
+        public async Task<Results<Ok<PagedList<PlatformGroupRoleCatalog.Row>>, ForbidHttpResult, BadRequest>> RoleCatalog(
+            HttpContext http, IdentityDbContext db, AuthorizedPlatformMasterWrite gateway,
+            Guid groupId, int pageNumber, int pageSize, string? search, CancellationToken ct)
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            try { return TypedResults.Ok(await PlatformGroupRoleCatalog.ReadAsync(db, gateway, http.User, groupId, pageNumber, pageSize, search, ct)); }
             catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
             catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
         }

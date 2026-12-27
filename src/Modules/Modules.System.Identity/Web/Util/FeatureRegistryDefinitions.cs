@@ -147,6 +147,8 @@ public static class FeatureRegistryDefinitions
             "/system/groups/:groupId/edit", UiResourceType.PAGE, "GROUPS.UPDATE", true),
         new("system.groups", "system.groups.members", "مدیریت اعضای گروه",
             "/system/groups/:groupId/members", UiResourceType.PAGE, "GROUPS.MANAGE-MEMBERS", true),
+        new("system.groups", "system.groups.roles", "مدیریت نقش‌های گروه",
+            "/system/groups/:groupId/roles", UiResourceType.PAGE, "GROUPS.ASSIGN-ROLE", true),
         new("system.modules", "system.modules.create", "ایجاد ماژول",
             "/system/modules/create", UiResourceType.PAGE, "MODULES.CREATE", true),
         new("system.modules", "system.modules.edit", "ویرایش ماژول",

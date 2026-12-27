@@ -52,7 +52,7 @@ public sealed class PlatformGroupRoleWriteService(
             var role = await database.Roles.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Id == roleId && x.TenantId == storage,
                     cancellationToken);
-            if (role is null || (assign && !role.IsActive) ||
+            if (role is null || role.Scope != RoleScope.System || (assign && !role.IsActive) ||
                 string.Equals(role.NormalizedName?.Trim(), "SUPERADMIN",
                     StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException(

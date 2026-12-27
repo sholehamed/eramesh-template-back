@@ -225,3 +225,6 @@ PR #25 exact head 6c054e31c21d82d5df0933608c4a990d91b4c61d passed all eight jobs
 
 ### F06.02 — System group membership catalog
 Provider-neutral EF bounded membership projection in the existing live Master transaction; audited add/revoke services unchanged. Real shared provider test extends the existing System account fixture with ordinary group, foreign group, inactive group, actual audited command, repeat add/remove and exact related-pair audit count. No schema or provider package changes. Both provider runs pending; not production-certified.
+
+### F06.02 — System group role catalog and assignment scope
+One provider-neutral EF read projection and existing serializable, audit-bound GroupRole writer for both engines. Enforce System-role scope on writer and projection; old wrong-scope links are not silently migrated. Shared real provider fixture exercises actual mutations and exact ledger count, foreign/reserved/self/ineligible and pagination denial. No migrations, package changes or provider-specific SQL addition. Pending exact-head CI and deployment E2E.
