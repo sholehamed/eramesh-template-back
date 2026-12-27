@@ -14,7 +14,12 @@ namespace Modules.System.Identity.Application.Features.MenuCategories.Commands
     }
     public class MenuCategoryUpdateCommandValidator : AbstractValidator<MenuCategoryUpdateCommand>
     {
-
+        public MenuCategoryUpdateCommandValidator()
+        {
+            RuleFor(x => x.Id).NotEmpty();
+            RuleFor(x => x.Title).NotEmpty().MaximumLength(150);
+            RuleFor(x => x.Order).GreaterThanOrEqualTo((short)0);
+        }
     }
     public class MenuCategoryUpdateCommandHandler(IIdentityDbContext context, IMapper mapper) : ICommandHandler<MenuCategoryUpdateCommand>
     {

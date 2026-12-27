@@ -248,3 +248,7 @@ The same EF path now skips registry-owned endpoints and conflicting legacy alias
 ### Account detail and Master tenant protection
 
 The F06 follow-up adds provider-independent account-type filters to the existing AutoMapper projection, and a deterministic installation tenant guard before any generic tenant write. Tenant DTOs expose a projected `isMaster` boolean based on the same historical ID. No provider-specific SQL or migrations. The existing real-provider registry fixture checks account scope and rejects all three Master mutations; verify the exact-head SQL Server and PostgreSQL CI jobs before merge. Local execution NOT RUN.
+
+### Menu administration hierarchy
+
+Shared EF queries and a single SaveChanges for sibling ordering. Validate all IDs, scope and unchanged parent before any update; reject cyclic/cross-category edit and non-leaf delete. No migration or provider-specific SQL. ProviderContractTests includes actual SQL Server/PostgreSQL migrated database fixtures. Exact-head CI pending, no local runtime or deployed acceptance. Independent concurrent edits are not newly serialized; do not claim a concurrency guarantee.

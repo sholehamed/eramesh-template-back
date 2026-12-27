@@ -46,25 +46,35 @@ public class Menus : EndpointGroupBase
         return result is null ? Results.Forbid() : Results.Ok(result);
     }
 
-    public async Task ReorderMenus(IDispatcher sender,MenuReorderCommand request,CancellationToken ct)
+    public async Task<Results<NoContent, BadRequest>> ReorderMenus(IDispatcher sender,MenuReorderCommand request,CancellationToken ct)
     {
-        await sender.Send(request, ct);
+        try
+        {
+            await sender.Send(request, ct);
+            return TypedResults.NoContent();
+        }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
     }
-    public  async Task<Results<NoContent, BadRequest>> MenuDelete([FromServices] IDispatcher sender, Guid id)
+    public  async Task<Results<NoContent, Conflict, NotFound>> MenuDelete([FromServices] IDispatcher sender, Guid id, CancellationToken ct = default)
     {
-        await sender.Send(new MenuDeleteCommand(id));
-        return TypedResults.NoContent();
+        try
+        {
+            await sender.Send(new MenuDeleteCommand(id), ct);
+            return TypedResults.NoContent();
+        }
+        catch (MenuHasChildrenException) { return TypedResults.Conflict(); }
+        catch (Ardalis.GuardClauses.NotFoundException) { return TypedResults.NotFound(); }
     }
-    public  async Task<Results<NoContent, BadRequest>> MenuUpdate(IDispatcher sender, Guid id, MenuUpdateCommand request)
+    public  async Task<Results<NoContent, BadRequest>> MenuUpdate(IDispatcher sender, Guid id, MenuUpdateCommand request, CancellationToken ct = default)
     {
         request.Id = id;
-        await sender.Send(request);
-        return TypedResults.NoContent();
+        try { await sender.Send(request, ct); return TypedResults.NoContent(); }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
     }
-    public  async Task<Results<Ok<Guid>, BadRequest>> MenuCreate(IDispatcher sender, MenuCreateCommand request)
+    public  async Task<Results<Ok<Guid>, BadRequest>> MenuCreate(IDispatcher sender, MenuCreateCommand request, CancellationToken ct = default)
     {
-        var res = await sender.Send(request);
-        return TypedResults.Ok(res);
+        try { return TypedResults.Ok(await sender.Send(request, ct)); }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
     }
     public  async Task<Results<Ok<PagedList<MenuPagedListDto>>, BadRequest>> MenuGetPagedList(IDispatcher sender, MenuPagedListQuery request)
     {

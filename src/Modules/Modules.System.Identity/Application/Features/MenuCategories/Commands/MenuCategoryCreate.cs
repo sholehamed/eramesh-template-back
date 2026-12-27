@@ -13,7 +13,11 @@ namespace Modules.System.Identity.Application.Features.MenuCategories.Commands
     }
     public class MenuCategoryCreateCommandValidator : AbstractValidator<MenuCategoryCreateCommand>
     {
-
+        public MenuCategoryCreateCommandValidator()
+        {
+            RuleFor(x => x.Title).NotEmpty().MaximumLength(150);
+            RuleFor(x => x.Order).GreaterThanOrEqualTo((short)0);
+        }
     }
     public class MenuCategoryCreateCommandHandler(IIdentityDbContext dbContext, IMapper mapper) : ICommandHandler<MenuCategoryCreateCommand, Guid>
     {

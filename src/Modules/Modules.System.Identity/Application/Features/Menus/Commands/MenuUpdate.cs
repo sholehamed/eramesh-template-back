@@ -27,6 +27,7 @@ public sealed class MenuUpdateCommandValidator : AbstractValidator<MenuUpdateCom
         RuleFor(x => x.CategoryId).NotEmpty();
         RuleFor(x => x.Title).NotEmpty().MaximumLength(200);
         RuleFor(x => x.Order).GreaterThanOrEqualTo((short)0);
+        RuleFor(x => x.Icon).MaximumLength(50);
         RuleFor(x => x).Must(x =>
                 string.IsNullOrWhiteSpace(x.Route) || string.IsNullOrWhiteSpace(x.ExternalUrl))
             .WithMessage("A menu cannot have both a route and an external URL.");
@@ -45,12 +46,28 @@ public sealed class MenuUpdateCommandHandler(IIdentityDbContext context)
             .FirstOrDefaultAsync(x => x.Id == command.Id, cancellationToken);
         Guard.Against.NotFound(command.Id, menu);
 
+        if (menu.CategoryId != command.CategoryId)
+            throw new FluentValidation.ValidationException("Moving a menu to another category is not supported.");
+        if (command.ParentId.HasValue)
+        {
+            var parents = await context.Menus.AsNoTracking().Where(x => x.CategoryId == menu.CategoryId)
+                .Select(x => new { x.Id, x.ParentId }).ToDictionaryAsync(x => x.Id, x => x.ParentId, cancellationToken);
+            var visited = new HashSet<Guid> { menu.Id };
+            var current = command.ParentId;
+            while (current.HasValue)
+            {
+                if (!visited.Add(current.Value) || !parents.TryGetValue(current.Value, out var parentId))
+                    throw new FluentValidation.ValidationException("Invalid menu parent or cycle.");
+                current = parentId;
+            }
+        }
+
         menu.CategoryId = command.CategoryId;
         menu.ParentId = command.ParentId;
         menu.IsActive = command.IsActive;
         menu.IsHidden = command.IsHidden;
         menu.Title = command.Title;
-        menu.Icon = command.Icon;
+        menu.Icon = string.IsNullOrWhiteSpace(command.Icon) ? "menu" : command.Icon;
         menu.Order = command.Order;
         menu.Route = command.Route;
         menu.ExternalUrl = command.ExternalUrl;
