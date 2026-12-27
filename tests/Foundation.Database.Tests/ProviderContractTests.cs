@@ -155,6 +155,145 @@ public sealed class ProviderContractTests
         }
     }
 
+    [Fact]
+    public async Task Identity_initial_credentials_preserve_expiry_hash_uniqueness_reference_and_single_use()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            using var connection = database.CreateConnection();
+
+            string Q(string identifier) => database.Provider == DatabaseProvider.PostgreSql
+                ? $"\"{identifier}\"" : $"[{identifier}]";
+
+            var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var tenant = Guid.NewGuid();
+            var target = Guid.NewGuid();
+            var issuer = Guid.NewGuid();
+
+            Dictionary<string, object> Common(Guid id, bool tenantScoped, DateTime expiry)
+            {
+                var values = new Dictionary<string, object>
+                {
+                    ["Id"] = id, ["TargetUserId"] = target,
+                    ["CreatedAtUtc"] = now, ["ExpiresAtUtc"] = expiry
+                };
+                if (tenantScoped) values["TenantId"] = tenant;
+                return values;
+            }
+
+            Task<int> Insert(string table, Dictionary<string, object> values)
+            {
+                var parameters = new DynamicParameters();
+                foreach (var (key, value) in values) parameters.Add(key, value);
+                return connection.ExecuteAsync(
+                    $"INSERT INTO {Q(table)} ({string.Join(", ", values.Keys.Select(Q))}) " +
+                    $"VALUES ({string.Join(", ", values.Keys.Select(k => "@" + k))})", parameters);
+            }
+
+            // Assert actual relational failures, not unrelated connection or SQL syntax errors.
+            async Task Reject(Func<Task> operation, string pgCode, params int[] sqlCodes)
+            {
+                var ex = await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(operation);
+                if (database.Provider == DatabaseProvider.PostgreSql)
+                    Assert.Equal(pgCode, Assert.IsType<PostgresException>(ex).SqlState);
+                else
+                    Assert.Contains(Assert.IsType<SqlException>(ex).Number, sqlCodes);
+            }
+
+            async Task AssertSingleUse(string table, Guid id)
+            {
+                // Storage-level compare-and-set contract; this does not certify the existing runtime writers.
+                var sql = $"UPDATE {Q(table)} SET {Q("UsedAtUtc")} = @used " +
+                    $"WHERE {Q("Id")} = @id AND {Q("UsedAtUtc")} IS NULL " +
+                    $"AND {Q("RevokedAtUtc")} IS NULL AND {Q("ExpiresAtUtc")} > @used";
+                async Task<int> Consume()
+                {
+                    using var rival = database.CreateConnection();
+                    return await rival.ExecuteAsync(sql, new { id, used = now.AddMinutes(1) });
+                }
+                var outcomes = await Task.WhenAll(Consume(), Consume());
+                Assert.Equal(new[] { 0, 1 }, outcomes.OrderBy(x => x).ToArray());
+                Assert.Equal(0, await Consume());
+                var persisted = await connection.QuerySingleAsync<DateTime>(
+                    $"SELECT {Q("UsedAtUtc")} FROM {Q(table)} WHERE {Q("Id")} = @id", new { id });
+                Assert.Equal(now.AddMinutes(1).Ticks, persisted.Ticks);
+            }
+
+            const string invitation = "TenantMemberInvitations";
+            var inviteId = Guid.NewGuid();
+            var invite = Common(inviteId, true, now.AddHours(1));
+            invite["IssuedByUserId"] = issuer;
+            invite["TokenHash"] = Enumerable.Repeat((byte)11, 32).ToArray();
+            invite["RecipientEmailHash"] = Enumerable.Repeat((byte)12, 32).ToArray();
+            Assert.Equal(1, await Insert(invitation, invite));
+            var invalidInvite = new Dictionary<string, object>(invite) { ["Id"] = Guid.NewGuid() };
+            await Reject(() => Insert(invitation, invalidInvite), "23505", 2601, 2627);
+            invalidInvite["TokenHash"] = new byte[32];
+            invalidInvite["ExpiresAtUtc"] = now;
+            await Reject(() => Insert(invitation, invalidInvite), "23514", 547);
+            invalidInvite["ExpiresAtUtc"] = now.AddHours(1);
+            invalidInvite["RecipientEmailHash"] = new byte[33];
+            await Reject(() => Insert(invitation, invalidInvite), "23514", 8152, 2628);
+            await AssertSingleUse(invitation, inviteId);
+
+            foreach (var (credentialTable, challengeTable, tenantScoped) in new[]
+            {
+                ("TenantMemberTemporaryCredentials", "TenantMemberFirstLoginChallenges", true),
+                ("SystemAccountTemporaryCredentials", "SystemAccountFirstLoginChallenges", false)
+            })
+            {
+                var credentialId = Guid.NewGuid();
+                var credential = Common(credentialId, tenantScoped, now.AddHours(1));
+                credential["IssuedByUserId"] = issuer;
+                credential["PasswordHash"] = "synthetic-hash-fixture";
+                Assert.Equal(1, await Insert(credentialTable, credential));
+                Assert.Equal(0, await connection.QuerySingleAsync<int>(
+                    $"SELECT {Q("FailedAttempts")} FROM {Q(credentialTable)} WHERE {Q("Id")} = @id",
+                    new { id = credentialId }));
+                var invalidCredential = new Dictionary<string, object>(credential)
+                    { ["Id"] = Guid.NewGuid(), ["FailedAttempts"] = -1 };
+                await Reject(() => Insert(credentialTable, invalidCredential), "23514", 547);
+                invalidCredential["FailedAttempts"] = 0;
+                invalidCredential["ExpiresAtUtc"] = now;
+                await Reject(() => Insert(credentialTable, invalidCredential), "23514", 547);
+
+                var challengeId = Guid.NewGuid();
+                var challenge = Common(challengeId, tenantScoped, now.AddHours(1));
+                challenge["TemporaryCredentialId"] = credentialId;
+                challenge["TokenHash"] = Enumerable.Repeat((byte)20, 32).ToArray();
+                Assert.Equal(1, await Insert(challengeTable, challenge));
+                var invalidChallenge = new Dictionary<string, object>(challenge) { ["Id"] = Guid.NewGuid() };
+                await Reject(() => Insert(challengeTable, invalidChallenge), "23505", 2601, 2627);
+                invalidChallenge["TokenHash"] = new byte[32];
+                invalidChallenge["TemporaryCredentialId"] = Guid.NewGuid();
+                await Reject(() => Insert(challengeTable, invalidChallenge), "23503", 547);
+                invalidChallenge["TemporaryCredentialId"] = credentialId;
+                invalidChallenge["ExpiresAtUtc"] = now;
+                await Reject(() => Insert(challengeTable, invalidChallenge), "23514", 547);
+                invalidChallenge["ExpiresAtUtc"] = now.AddHours(1);
+                invalidChallenge["TokenHash"] = new byte[33];
+                await Reject(() => Insert(challengeTable, invalidChallenge), "23514", 8152, 2628);
+                await Reject(() => connection.ExecuteAsync(
+                    $"DELETE FROM {Q(credentialTable)} WHERE {Q("Id")} = @id", new { id = credentialId }),
+                    "23503", 547);
+
+                await AssertSingleUse(challengeTable, challengeId);
+                await AssertSingleUse(credentialTable, credentialId);
+            }
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
     private static async Task AssertAppendOnlyLedgers(DatabaseConfiguration database)
     {
         // Fixed identifiers from historical migrations; only values are parameters.
