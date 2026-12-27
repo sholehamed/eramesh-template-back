@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -77,6 +78,48 @@ public static class SourceOwnedSqlTrace
         return ExecuteAsync(command, "reader",
             () => command.ExecuteReaderAsync(behavior, cancellationToken));
     }
+
+    // Provider-neutral commands are opt-in just like the typed SqlClient
+    // overloads; preserve the existing trace source and redaction policy.
+    public static Task<int> ExecuteNonQueryAsync(
+        DbCommand command, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return ExecuteProviderAsync(command, "nonquery",
+            () => command.ExecuteNonQueryAsync(cancellationToken));
+    }
+
+    public static Task<object?> ExecuteScalarAsync(
+        DbCommand command, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return ExecuteProviderAsync(command, "scalar",
+            () => command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    public static Task<DbDataReader> ExecuteReaderAsync(
+        DbCommand command, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return ExecuteProviderAsync(command, "reader",
+            () => command.ExecuteReaderAsync(cancellationToken));
+    }
+
+    public static Task<DbDataReader> ExecuteReaderAsync(
+        DbCommand command, CommandBehavior behavior, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return ExecuteProviderAsync(command, "reader",
+            () => command.ExecuteReaderAsync(behavior, cancellationToken));
+    }
+
+    private static Task<T> ExecuteProviderAsync<T>(DbCommand command, string kind, Func<Task<T>> execute)
+        => ExecuteCoreAsync(command switch
+            {
+                SqlCommand => "sqlclient",
+                Npgsql.NpgsqlCommand => "npgsql",
+                _ => "ado.net"
+            }, kind, command.CommandText, command.Parameters.Count, execute, command.CommandType.ToString());
 
     /// <summary>
     /// Dapper executes through a caller-owned connection. This wrapper times

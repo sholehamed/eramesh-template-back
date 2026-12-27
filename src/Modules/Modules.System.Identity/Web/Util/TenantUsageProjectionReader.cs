@@ -1,5 +1,6 @@
 using System.Data;
-using Microsoft.Data.SqlClient;
+using Infrastructure.Shared.Observability;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
@@ -81,7 +82,8 @@ public sealed class TenantUsageProjectionReader(
             entitlement.EndsAtUtc is null)
             return new(entitlement.Status, entitlement.Reason, null, []);
 
-        if (!db.Database.IsSqlServer())
+        var storage = new TenantUsageCommands(db);
+        if (!storage.SupportsProjection)
             return new("Unavailable", "sql_server_required", null, []);
 
         var startsUtc = DateTime.SpecifyKind(
@@ -95,7 +97,7 @@ public sealed class TenantUsageProjectionReader(
 
         // This is intentionally a separate read-only connection. It cannot
         // hold domain locks or perform usage charges.
-        await using var connection = new SqlConnection(db.Database.GetConnectionString());
+        await using var connection = storage.CreateProjectionConnection();
         await connection.OpenAsync(ct);
         foreach (var allowance in entitlement.Capabilities.OrderBy(x => x.Code,
                      StringComparer.Ordinal))
@@ -150,20 +152,11 @@ public sealed class TenantUsageProjectionReader(
                 continue;
             }
 
-            await using var cmd = connection.CreateCommand();
-            cmd.CommandText = """
-                SELECT ConsumedUnits, PeriodEndUtc
-                FROM dbo.TenantUsageBalances
-                WHERE TenantId = @tenant AND CapabilityCode = @code
-                  AND PeriodStartUtc = @start;
-                """;
-            cmd.Parameters.Add("@tenant", SqlDbType.UniqueIdentifier).Value = tenantId;
-            cmd.Parameters.Add("@code", SqlDbType.NVarChar, 150).Value = allowance.Code;
-            cmd.Parameters.Add("@start", SqlDbType.DateTime2).Value = period.StartUtc;
+            await using var cmd = storage.ProjectionCommand(connection, tenantId, definition.Code, period.StartUtc);
 
             long used = 0;
             DateTime? storedEnd = null;
-            await using (var result = await cmd.ExecuteReaderAsync(
+            await using (var result = await SourceOwnedSqlTrace.ExecuteReaderAsync(cmd,
                 CommandBehavior.SingleRow, ct))
             {
                 if (await result.ReadAsync(ct))
