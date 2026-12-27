@@ -1518,7 +1518,7 @@ public sealed class ProviderContractTests
             await setup.SaveChangesAsync();
             var profileAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberAuditReader.Page>>(
                 await TenantWorkspace.GetMemberAudit(current, db, profileHttp, memberId: noEmail.Id)).Value!;
-            Assert.Single(profileAudit.Items.Where(x => x.Action == "update"));
+            Assert.Single(profileAudit.Items, x => x.Action == "update");
 
             var sender = new InvitationFixtureSender();
             await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
