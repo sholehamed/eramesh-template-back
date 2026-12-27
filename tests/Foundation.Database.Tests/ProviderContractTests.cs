@@ -1857,8 +1857,49 @@ public sealed class ProviderContractTests
             Assert.Equal(5, await connection.QuerySingleAsync<int>(
                 $"SELECT CAST(COUNT(*) AS int) FROM {grantLedger} WHERE {Q("TargetId")}=@target", args));
 
+            // Exercise the existing audited group write path and the new bounded
+            // membership catalog against the same real provider.
+            var group = new Group { TenantId = master.Id, Name = "Fixture members", NormalizedName = "FIXTURE MEMBERS" };
+            var foreignGroup = new Group { TenantId = other.Id, Name = "Foreign", NormalizedName = "FOREIGN" };
+            var inactiveGroup = new Group { TenantId = master.Id, Name = "Inactive", NormalizedName = "INACTIVE", IsActive = false };
+            var reservedGroup = new Group { TenantId = master.Id, Name = "Reserved", NormalizedName = "RESERVED" };
+            setup.AddRange(group, foreignGroup, inactiveGroup, reservedGroup);
+            setup.GroupRoles.Add(new GroupRole { TenantId = master.Id, GroupId = reservedGroup.Id, RoleId = role.Id });
+            await setup.SaveChangesAsync();
+            var memberWriter = new PlatformGroupMembershipWriteExecutor(gateway, db, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PlatformGroupMembershipWriteExecutor>.Instance);
+            var memberRemoval = new PlatformGroupMembershipRemovalService(db, gateway, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PlatformGroupMembershipRemovalService>.Instance);
+            async Task<PlatformGroupMemberCatalog.Row> ReadMember(Guid groupId) =>
+                Assert.Single((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, groupId, 1, 10, account.UserName)).Data);
+            Task AddMember(Guid userId) => memberWriter.ExecuteAsync(actor, group.Id, new[] { userId },
+                () => new Modules.System.Identity.Application.Features.Groups.Commands.AddGroupMembersCommandHandler(db)
+                    .Handle(new() { GroupId = group.Id, StorageTenantId = master.Id, UserIds = [userId] }, default));
+            Assert.False((await ReadMember(group.Id)).IsMember);
+            Assert.True((await ReadMember(group.Id)).CanAssign);
+            Assert.False((await ReadMember(inactiveGroup.Id)).CanAssign);
+            Assert.False((await ReadMember(reservedGroup.Id)).CanAssign);
+            Assert.False((await ReadMember(reservedGroup.Id)).CanRemove);
+            Assert.Empty((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 10, foreign.UserName)).Data);
+            Assert.False(Assert.Single((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 10, admin.UserName)).Data).CanAssign);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, foreignGroup.Id, 1, 10, null));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 101, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => AddMember(foreign.Id));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => AddMember(admin.Id));
+            await AddMember(account.Id);
+            await AddMember(account.Id);
+            Assert.True((await ReadMember(group.Id)).IsMember);
+            Assert.True(await memberRemoval.RevokeAsync(actor, group.Id, account.Id));
+            Assert.False(await memberRemoval.RevokeAsync(actor, group.Id, account.Id));
+            Assert.False((await ReadMember(group.Id)).IsMember);
+            Assert.Equal(2, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {grantLedger} WHERE {Q("TargetId")}=@groupId AND {Q("RelatedId")}=@target", new { groupId = group.Id, target = account.Id }));
+
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
+            Assert.False(Assert.Single((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 10, rollback.UserName)).Data).CanAssign);
             var pendingRole = Assert.Single((await PlatformUserGrantReader.RolesAsync(db, gateway, actor, rollback.Id, 1, 10, "fixture operator")).Data);
             Assert.False(pendingRole.CanAssign);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => roleWriter.ChangeAsync(actor, rollback.Id, operatorRole.Id, true));

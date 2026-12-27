@@ -8,6 +8,8 @@ using Modules.System.Identity.Application.Features.Groups.Queries;
 using Modules.System.Identity.Application.Features.Users.Queries;
 using Application.Shared.Abstractions.Messaging;
 using Application.Shared.Models;
+using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 
 namespace Groups.System.Identity.Web.Endpoints
 {
@@ -20,6 +22,7 @@ namespace Groups.System.Identity.Web.Endpoints
                 .MapPost(GroupPagedList, "pagedList", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.PAGED", "groups", "GROUPS.READ", "GroupPagedList"))
                 .MapGet(GroupGetById, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.DETAIL", "groups", "GROUPS.READ", "GroupGetById"))
                 .MapPost(GroupMembers, "{groupId:guid}/members", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.MEMBERS-LIST", "groups", "GROUPS.READ", "GroupMembers"))
+                .MapGet(MemberCatalog, "{groupId:guid}/members/catalog", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.MEMBER-CATALOG", "groups", "GROUPS.MANAGE-MEMBERS", "Read scoped System membership choices"))
                 .MapGet(GroupLookup, "lookup", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.LOOKUP", "groups", "GROUPS.READ", "GroupLookup"))
                 .MapGet(SearchUserToAddGroup, "searchmembers", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.MEMBER-SEARCH", "groups", "GROUPS.READ", "SearchUserToAddGroup"))
                 .MapPost(GroupCreate, configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.CREATE", "groups", "GROUPS.CREATE", "GroupCreate"))
@@ -32,6 +35,16 @@ namespace Groups.System.Identity.Web.Endpoints
                 .MapDelete(RevokeGroupRole, "{groupId:guid}/roles/{roleId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.GROUPS.REVOKE-ROLE", "groups", "GROUPS.ASSIGN-ROLE", "RevokeGroupRole"))
             ;
         }
+        public async Task<Results<Ok<PagedList<PlatformGroupMemberCatalog.Row>>, ForbidHttpResult, BadRequest>> MemberCatalog(
+            HttpContext http, IdentityDbContext db, AuthorizedPlatformMasterWrite gateway,
+            Guid groupId, int pageNumber, int pageSize, string? search, CancellationToken ct)
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            try { return TypedResults.Ok(await PlatformGroupMemberCatalog.ReadAsync(db, gateway, http.User, groupId, pageNumber, pageSize, search, ct)); }
+            catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+            catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
+        }
+
         // SystemAdministrator is required for both routes, and the service
         // revalidates persisted actor, group, members and role on every request.
         public async Task<Results<NoContent, ForbidHttpResult>> GrantGroupRole(
