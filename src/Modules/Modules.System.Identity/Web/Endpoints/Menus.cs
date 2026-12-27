@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Routing;
 using Modules.System.Identity.Application.Features.Menus.Commands;
+using Modules.System.Identity.Application.Features.Menus;
 using Modules.System.Identity.Application.Features.Menus.Queries;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Web.Util;
@@ -46,7 +47,7 @@ public class Menus : EndpointGroupBase
         return result is null ? Results.Forbid() : Results.Ok(result);
     }
 
-    public async Task<Results<NoContent, BadRequest>> ReorderMenus(IDispatcher sender,MenuReorderCommand request,CancellationToken ct)
+    public async Task<Results<NoContent, BadRequest, Conflict>> ReorderMenus(IDispatcher sender,MenuReorderCommand request,CancellationToken ct)
     {
         try
         {
@@ -54,22 +55,30 @@ public class Menus : EndpointGroupBase
             return TypedResults.NoContent();
         }
         catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
+        catch (MenuWriteConflictException) { return TypedResults.Conflict(); }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return TypedResults.Conflict(); }
     }
-    public  async Task<Results<NoContent, Conflict, NotFound>> MenuDelete([FromServices] IDispatcher sender, Guid id, CancellationToken ct = default)
+    public  async Task<Results<NoContent, Conflict, NotFound, BadRequest>> MenuDelete([FromServices] IDispatcher sender, Guid id, string? expectedVersion = null, CancellationToken ct = default)
     {
         try
         {
-            await sender.Send(new MenuDeleteCommand(id), ct);
+            await sender.Send(new MenuDeleteCommand(id, expectedVersion), ct);
             return TypedResults.NoContent();
         }
         catch (MenuHasChildrenException) { return TypedResults.Conflict(); }
+        catch (MenuWriteConflictException) { return TypedResults.Conflict(); }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return TypedResults.Conflict(); }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
         catch (Ardalis.GuardClauses.NotFoundException) { return TypedResults.NotFound(); }
     }
-    public  async Task<Results<NoContent, BadRequest>> MenuUpdate(IDispatcher sender, Guid id, MenuUpdateCommand request, CancellationToken ct = default)
+    public  async Task<Results<NoContent, BadRequest, Conflict, NotFound>> MenuUpdate(IDispatcher sender, Guid id, MenuUpdateCommand request, CancellationToken ct = default)
     {
         request.Id = id;
         try { await sender.Send(request, ct); return TypedResults.NoContent(); }
         catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
+        catch (MenuWriteConflictException) { return TypedResults.Conflict(); }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return TypedResults.Conflict(); }
+        catch (Ardalis.GuardClauses.NotFoundException) { return TypedResults.NotFound(); }
     }
     public  async Task<Results<Ok<Guid>, BadRequest>> MenuCreate(IDispatcher sender, MenuCreateCommand request, CancellationToken ct = default)
     {

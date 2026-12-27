@@ -13,6 +13,7 @@ namespace Modules.System.Identity.Application.Features.MenuCategories.Queries
     public record MenuCategoryGetMenusDto : MapFrom<Menu>, IQueryFilter<Menu>
     {
         public Guid Id { get; set; }
+        public byte[] RowVersion { get; set; } = [];
         public Guid CategoryId { get; set; }
         public Guid? ParentId { get; set; }
         public bool IsActive { get; set; }

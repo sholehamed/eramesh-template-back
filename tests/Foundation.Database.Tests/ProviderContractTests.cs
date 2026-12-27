@@ -2121,6 +2121,8 @@ public sealed class ProviderContractTests
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
 
+            var originalVersion = Convert.ToBase64String((await db.Menus.AsNoTracking().SingleAsync(x => x.Id == child.Id)).RowVersion);
+            var categoryVersion = Convert.ToBase64String((await db.MenuCategories.AsNoTracking().SingleAsync(x => x.Id == category.Id)).RowVersion);
             var reorder = new Modules.System.Identity.Application.Features.Menus.Commands.MenuReorderCommandHandler(db);
             async Task Reject(Guid second, Guid? secondParent)
             {
@@ -2141,12 +2143,24 @@ public sealed class ProviderContractTests
             await reorder.Handle(new()
             {
                 CategoryId = category.Id,
-                Items = [new() { Id = child.Id, ParentId = parent.Id, Order = 2 },
+                Items = [new() { Id = child.Id, ParentId = parent.Id, Order = 2, ExpectedVersion = originalVersion },
                     new() { Id = sibling.Id, ParentId = parent.Id, Order = 1 }]
             }, default);
             Assert.Equal((short)2, (await db.Menus.AsNoTracking().SingleAsync(x => x.Id == child.Id)).Order);
 
+            db.ChangeTracker.Clear();
+            await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.Menus.MenuWriteConflictException>(() => reorder.Handle(new()
+            {
+                CategoryId = category.Id,
+                Items = [new() { Id = sibling.Id, ParentId = parent.Id, Order = 8 },
+                    new() { Id = child.Id, ParentId = parent.Id, Order = 9, ExpectedVersion = originalVersion }]
+            }, default));
+            Assert.Equal((short)1, (await db.Menus.AsNoTracking().SingleAsync(x => x.Id == sibling.Id)).Order);
             var update = new Modules.System.Identity.Application.Features.Menus.Commands.MenuUpdateCommandHandler(db);
+            await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.Menus.MenuWriteConflictException>(() => update.Handle(new()
+            {
+                Id = child.Id, CategoryId = category.Id, ParentId = parent.Id, Title = "Stale", ExpectedVersion = originalVersion
+            }, default));
             await Assert.ThrowsAsync<FluentValidation.ValidationException>(() => update.Handle(new()
             {
                 Id = parent.Id, CategoryId = category.Id, ParentId = child.Id, Title = "Cycle", Icon = "menu"
@@ -2159,8 +2173,21 @@ public sealed class ProviderContractTests
             var delete = new Modules.System.Identity.Application.Features.Menus.Commands.MenuDeleteCommandHandler(db);
             await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.Menus.Commands.MenuHasChildrenException>(() => delete.Handle(new(parent.Id), default));
             Assert.True(await db.Menus.AnyAsync(x => x.Id == parent.Id));
-            await delete.Handle(new(child.Id), default);
+            await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.Menus.MenuWriteConflictException>(() => delete.Handle(new(child.Id, originalVersion), default));
+            var currentVersion = Convert.ToBase64String((await db.Menus.AsNoTracking().SingleAsync(x => x.Id == child.Id)).RowVersion);
+            await delete.Handle(new(child.Id, currentVersion), default);
             Assert.False(await db.Menus.AnyAsync(x => x.Id == child.Id));
+
+            var categoryDelete = new Modules.System.Identity.Application.Features.MenuCategories.Commands.MenuCategoryDeleteCommandHandler(db);
+            await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.MenuCategories.Commands.MenuCategoryHasMenusException>(() =>
+                categoryDelete.Handle(new(category.Id, categoryVersion), default));
+            await Assert.ThrowsAsync<FluentValidation.ValidationException>(() =>
+                categoryDelete.Handle(new(other.Id, "bad"), default));
+            await delete.Handle(new(foreign.Id), default);
+            var otherVersion = Convert.ToBase64String((await db.MenuCategories.AsNoTracking().SingleAsync(x => x.Id == other.Id)).RowVersion);
+            await categoryDelete.Handle(new(other.Id, otherVersion), default);
+            Assert.False(await db.MenuCategories.AnyAsync(x => x.Id == other.Id));
+            Assert.True(await db.MenuCategories.AnyAsync(x => x.Id == category.Id));
         }
         finally
         {

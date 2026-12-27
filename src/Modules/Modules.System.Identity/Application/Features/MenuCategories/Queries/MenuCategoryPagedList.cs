@@ -13,9 +13,16 @@ namespace Modules.System.Identity.Application.Features.MenuCategories.Queries
     public record MenuCategoryPagedListDto : MapFrom<MenuCategory>, IQueryFilter<MenuCategory>
     {
         public Guid Id { get; init; }
+        public byte[] RowVersion { get; set; } = [];
         public required string  Title { get; set; }
         public short Order { get; set; }
         public bool IsActive { get; set; }
+        public bool HasMenus { get; set; }
+        public override void Mapping(Profile profile)
+        {
+            profile.CreateMap<MenuCategory, MenuCategoryPagedListDto>()
+                .ForMember(x => x.HasMenus, opt => opt.MapFrom(x => x.Menus!.Any()));
+        }
         public static IQueryable<MenuCategory> Apply(IQueryable<MenuCategory> query, string text)
         {
             var res = query.Where(x => x.Title.Contains(text));

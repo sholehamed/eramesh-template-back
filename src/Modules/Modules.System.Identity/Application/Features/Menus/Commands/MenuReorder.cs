@@ -13,6 +13,7 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
         public Guid Id { get; init; }
         public Guid? ParentId { get; init; }
         public short Order { get; init; }
+        public string? ExpectedVersion { get; init; }
     }
     public class MenuReorderCommandHandler : ICommandHandler<MenuReorderCommand>
     {
@@ -41,6 +42,7 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
             {
                 if (!byId.TryGetValue(item.Id, out var menu) || menu.ParentId != item.ParentId)
                     throw new FluentValidation.ValidationException("Reorder cannot move a menu between parents or categories.");
+                MenuWriteVersion.Check(menu.RowVersion, item.ExpectedVersion);
             }
 
             foreach (var item in command.Items)

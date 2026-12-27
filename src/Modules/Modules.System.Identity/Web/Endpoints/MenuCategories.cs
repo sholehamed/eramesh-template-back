@@ -1,6 +1,7 @@
 using Modules.System.Identity.Web.Util;
 ﻿using Microsoft.AspNetCore.Routing;
 using Modules.System.Identity.Application.Features.MenuCategories.Commands;
+using Modules.System.Identity.Application.Features.Menus;
 using Modules.System.Identity.Application.Features.MenuCategories.Queries;
 using Application.Shared.Abstractions.Messaging;
 using Application.Shared.Models;
@@ -28,15 +29,22 @@ public class MenuCategories : EndpointGroupBase
         var res = await sender.Query(new MenuCategoryGetMenusQuery { CategoryId=categoryId,Text=text});
         return TypedResults.Ok(res);
     }
-    public  async Task<Results<NoContent, BadRequest>> MenuCategoryDelete([FromServices] IDispatcher sender,Guid id)
+    public async Task<Results<NoContent, BadRequest, Conflict, NotFound>> MenuCategoryDelete([FromServices] IDispatcher sender, Guid id, string? expectedVersion = null, CancellationToken ct = default)
     {
-        await sender.Send(new MenuCategoryDeleteCommand(id));
-        return TypedResults.NoContent();
+        try { await sender.Send(new MenuCategoryDeleteCommand(id, expectedVersion), ct); return TypedResults.NoContent(); }
+        catch (MenuCategoryHasMenusException) { return TypedResults.Conflict(); }
+        catch (MenuWriteConflictException) { return TypedResults.Conflict(); }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return TypedResults.Conflict(); }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
+        catch (Ardalis.GuardClauses.NotFoundException) { return TypedResults.NotFound(); }
     }
-    public  async Task<Results<NoContent, BadRequest>> MenuCategoryUpdate(IDispatcher sender, MenuCategoryUpdateCommand request)
+    public async Task<Results<NoContent, BadRequest, Conflict, NotFound>> MenuCategoryUpdate(IDispatcher sender, MenuCategoryUpdateCommand request, CancellationToken ct = default)
     {
-        await sender.Send(request);
-        return TypedResults.NoContent();
+        try { await sender.Send(request, ct); return TypedResults.NoContent(); }
+        catch (MenuWriteConflictException) { return TypedResults.Conflict(); }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return TypedResults.Conflict(); }
+        catch (FluentValidation.ValidationException) { return TypedResults.BadRequest(); }
+        catch (Ardalis.GuardClauses.NotFoundException) { return TypedResults.NotFound(); }
     }
     public  async Task<Results<Ok<Guid>, BadRequest>> MenuCategoryCreate(IDispatcher sender, MenuCategoryCreateCommand request)
     {

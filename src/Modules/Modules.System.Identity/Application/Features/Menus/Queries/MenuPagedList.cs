@@ -13,6 +13,7 @@ public record MenuPagedListQuery : PageFilter<Menu, MenuPagedListDto>, IQuery<Pa
 public record MenuPagedListDto : MapFrom<Menu>, IQueryFilter<Menu>
 {
     public Guid Id { get; set; }
+        public byte[] RowVersion { get; set; } = [];
     public Guid CategoryId { get; set; }
     public string? Category { get; set; }
     public Guid? ParentId { get; set; }
