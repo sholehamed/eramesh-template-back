@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -25,18 +26,6 @@ public static class TenantMemberInvitationWriter
     public sealed record ActivateRequest(string? TenantSlug, string? Token, string? Password);
     public sealed record SubmissionReceipt(DateTime ExpiresAtUtc, string Status);
 
-    public sealed class InvitationRow
-    {
-        public Guid Id { get; set; }
-        public Guid TenantId { get; set; }
-        public Guid TargetUserId { get; set; }
-        public byte[] RecipientEmailHash { get; set; } = [];
-        public DateTime ExpiresAtUtc { get; set; }
-        public DateTime? SubmittedAtUtc { get; set; }
-        public DateTime? UsedAtUtc { get; set; }
-        public DateTime? RevokedAtUtc { get; set; }
-    }
-
     private static readonly Regex Slug = new(
         @"\A[a-z0-9]+(?:-[a-z0-9]+)*\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -44,7 +33,7 @@ public static class TenantMemberInvitationWriter
     public static async Task<bool> CanInviteAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -150,19 +139,9 @@ public static class TenantMemberInvitationWriter
 
             var tenantId = current.ActiveTenantId!.Value;
             var actor = current.UserId!.Value;
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberInvitations]
-                SET [RevokedAtUtc] = {now}
-                WHERE [TenantId] = {tenantId} AND [TargetUserId] = {memberId}
-                    AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberInvitations]
-                    ([Id],[TenantId],[TargetUserId],[IssuedByUserId],
-                     [TokenHash],[RecipientEmailHash],[CreatedAtUtc],[ExpiresAtUtc])
-                VALUES ({inviteId},{tenantId},{memberId},{actor},
-                        {tokenHash},{recipientEmailHash},{now},{expiry})
-                """, ct);
+            await TenantMemberLifecycleSql.RevokeOutstandingAsync(db, tenantId, memberId, now, ct);
+            await TenantMemberLifecycleSql.IssueAsync(db, inviteId, tenantId, memberId, actor,
+                tokenHash, recipientEmailHash, now, expiry, ct);
             await AuditAsync(db, tenantId, actor, memberId, "invite_issued", ct);
             await tx.CommitAsync(ct);
             return freshTarget;
@@ -206,36 +185,13 @@ public static class TenantMemberInvitationWriter
             await using var tx = await db.Database.BeginTransactionAsync(
                 IsolationLevel.Serializable, ct);
             var now = DateTime.UtcNow;
-            var changed = submitted
-                ? await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE [dbo].[TenantMemberInvitations]
-                    SET [SubmittedAtUtc] = {now}
-                    WHERE [Id] = {inviteId} AND [SubmittedAtUtc] IS NULL
-                      AND [RevokedAtUtc] IS NULL AND [UsedAtUtc] IS NULL
-                      AND [ExpiresAtUtc] > {now}
-                    """, ct)
-                : await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE [dbo].[TenantMemberInvitations]
-                    SET [RevokedAtUtc] = {now}
-                    WHERE [Id] = {inviteId} AND [SubmittedAtUtc] IS NULL
-                      AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                    """, ct);
+            var changed = await TenantMemberLifecycleSql.ChangeDeliveryAsync(db, inviteId, submitted, now, ct);
             if (changed != 1) throw new TenantInvitationDeliveryException();
-            var rows = await db.Database.SqlQueryRaw<InvitationRow>(
-                """
-                SELECT [Id],[TenantId],[TargetUserId],[RecipientEmailHash],[ExpiresAtUtc],
-                       [SubmittedAtUtc],[UsedAtUtc],[RevokedAtUtc]
-                FROM [dbo].[TenantMemberInvitations] WHERE [Id] = {0}
-                """, inviteId).ToListAsync(ct);
-            if (rows.Count != 1) throw new TenantInvitationDeliveryException();
-            // System-generated event actor is the original issuing Owner, not
-            // the (possibly anonymous) delivery retry worker.
-            var actorIds = await db.Database.SqlQueryRaw<Guid>(
-                "SELECT [IssuedByUserId] AS [Value] FROM [dbo].[TenantMemberInvitations] WHERE [Id] = {0}",
-                inviteId).ToListAsync(ct);
-            if (actorIds.Count != 1) throw new TenantInvitationDeliveryException();
-            await AuditAsync(db, rows[0].TenantId, actorIds[0],
-                rows[0].TargetUserId, submitted ? "invite_submitted" : "invite_failed", ct);
+            var row = await TenantMemberLifecycleSql.ReadDeliveryAsync(db, inviteId, ct);
+            if (row is null) throw new TenantInvitationDeliveryException();
+            // The original issuing Owner is the actor, not an anonymous delivery worker.
+            await AuditAsync(db, row.TenantId, row.IssuedByUserId,
+                row.TargetUserId, submitted ? "invite_submitted" : "invite_failed", ct);
             await tx.CommitAsync(ct);
         });
     }
@@ -264,7 +220,7 @@ public static class TenantMemberInvitationWriter
         IdentityDbContext db, IPasswordHasher<User> hasher,
         ActivateRequest? request, CancellationToken ct = default)
     {
-        if (!db.Database.IsSqlServer()) throw new TenantInvitationValidationException();
+        if (!TenantSecuritySql.Supports(db)) throw new TenantInvitationValidationException();
         ValidateActivation(request);
         var hash = SHA256.HashData(Convert.FromHexString(request!.Token!));
         var strategy = db.Database.CreateExecutionStrategy();
@@ -274,21 +230,14 @@ public static class TenantMemberInvitationWriter
                 IsolationLevel.Serializable, ct);
             var now = DateTime.UtcNow;
 
-            // UPDLOCK + HOLDLOCK serializes two concurrent redemptions on
+            // Provider row/key locks serialize concurrent redemptions on
             // the unique hash index; the conditional UPDATE is the final CAS.
-            var found = await db.Database.SqlQueryRaw<InvitationRow>(
-                """
-                SELECT [Id],[TenantId],[TargetUserId],[RecipientEmailHash],[ExpiresAtUtc],
-                       [SubmittedAtUtc],[UsedAtUtc],[RevokedAtUtc]
-                FROM [dbo].[TenantMemberInvitations] WITH (UPDLOCK, HOLDLOCK)
-                WHERE [TokenHash] = {0}
-                """, hash).ToListAsync(ct);
-            if (found.Count != 1 || found[0].SubmittedAtUtc is null ||
-                found[0].UsedAtUtc is not null || found[0].RevokedAtUtc is not null ||
-                found[0].ExpiresAtUtc <= now)
+            var invite = await TenantMemberLifecycleSql.LockByHashAsync(db, hash, ct);
+            if (invite is null || invite.SubmittedAtUtc is null ||
+                invite.UsedAtUtc is not null || invite.RevokedAtUtc is not null ||
+                invite.ExpiresAtUtc <= now)
                 throw new TenantInvitationValidationException();
 
-            var invite = found[0];
             var tenantActive = await db.Tenants.AsNoTracking().AnyAsync(t =>
                 t.Id == invite.TenantId && t.IsActive &&
                 t.Slug == request.TenantSlug, ct);
@@ -329,13 +278,7 @@ public static class TenantMemberInvitationWriter
             user.AccessFailedCount = 0;
 
             await db.SaveChangesAsync(ct);
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberInvitations]
-                SET [UsedAtUtc] = {now}
-                WHERE [Id] = {invite.Id} AND [SubmittedAtUtc] IS NOT NULL
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                  AND [ExpiresAtUtc] > {now}
-                """, ct);
+            var affected = await TenantMemberLifecycleSql.ConsumeAsync(db, invite.Id, now, ct);
             if (affected != 1) throw new TenantInvitationValidationException();
 
             // Activation has no authenticated actor. The target is the
@@ -348,11 +291,5 @@ public static class TenantMemberInvitationWriter
 
     private static Task AuditAsync(IdentityDbContext db, Guid tenantId,
         Guid actor, Guid target, string action, CancellationToken ct) =>
-        db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantMemberLifecycleAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[TargetUserId],
-                 [Action],[OccurredAtUtc])
-            VALUES ({Guid.NewGuid()},{tenantId},{actor},{target},
-                    {action},SYSUTCDATETIME())
-            """, ct);
+        TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, target, action, ct);
 }

@@ -1170,6 +1170,7 @@ public sealed class ProviderContractTests
             Assert.Empty(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
             Assert.False((await TenantRoleLifecycleWriter.ChangeStateAsync(current, db, role.Id, new(false, revokedGrant))).IsActive);
             Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(await TenantWorkspace.GetGroupAudit(current, db, new DefaultHttpContext(), group.Id)).StatusCode);
 
             using var connection = database.CreateConnection();
             string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
@@ -1199,6 +1200,216 @@ public sealed class ProviderContractTests
         public Guid HomeTenantId => tenantId;
         public string? UserName => "fixture";
         public IEnumerable<System.Security.Claims.Claim> GetClaims() => [];
+    }
+
+
+    [Fact]
+    public async Task Identity_real_pending_member_and_invitation_writers_are_atomic_and_single_use()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var own = new Tenant(Guid.NewGuid(), null, "Invitation workspace", "invitation-own", "own.test") { IsActive = true };
+        var other = new Tenant(Guid.NewGuid(), null, "Other workspace", "invitation-other", "other.test") { IsActive = true };
+        var owner = new User(Guid.NewGuid(), own.Id, "owner", "owner@example.test", "Test", "Owner", UserType.Tenant)
+        { IsActive = true, NormalizedUserName = "OWNER", NormalizedEmail = "OWNER@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var foreign = new User(Guid.NewGuid(), other.Id, "foreign", "foreign@example.test", "Test", "Foreign", UserType.Tenant, false)
+        { NormalizedUserName = "FOREIGN", NormalizedEmail = "FOREIGN@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var ownerRole = new Role(own.Id, "Owner", null) { Scope = RoleScope.Tenant };
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(owner.Id, own.Id)));
+        await using var setup = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await setup.Database.MigrateAsync();
+            setup.Tenants.AddRange(own, other);
+            setup.Users.AddRange(owner, foreign);
+            setup.Roles.Add(ownerRole);
+            setup.UserRoles.Add(new UserRole(own.Id, owner.Id, ownerRole.Id));
+            await setup.SaveChangesAsync();
+            var catalog = new TenantPermissionCatalogSync(setup);
+            var preview = await catalog.PreviewAsync();
+            Assert.True(preview.CanApply);
+            await catalog.ApplyAsync(preview.Fingerprint);
+            var current = new TenantContext();
+            current.InitializeTenant(owner.Id, own.Id, [own.Id], [own.Id], own.Id);
+            var scope = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var scopedOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(current, scope));
+            await using var db = new IdentityDbContext(scopedOptions.Options, current);
+            var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<User>();
+
+            var input = new TenantPendingMemberWriter.CreateRequest("invite.staff", "staff@example.test", "Invite", "Staff");
+            var member = await TenantPendingMemberWriter.CreateAsync(current, db, hasher, input);
+            Assert.False(member.IsActive);
+            await Assert.ThrowsAsync<TenantMemberCreateConflictException>(() =>
+                TenantPendingMemberWriter.CreateAsync(current, db, hasher, input with { UserName = "INVITE.STAFF" }));
+            var noEmail = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
+                new("no.email", null, "No", "Email"));
+            var sender = new InvitationFixtureSender();
+            await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, sender, noEmail.Id));
+            await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, sender, foreign.Id));
+            await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, sender, owner.Id));
+            Assert.Null(sender.Token);
+
+            var permission = await setup.Permissions.SingleAsync(x => x.Code == TenantWorkspacePermissionCatalog.MembersInvite);
+            var deny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = permission.Id, IsGranted = false };
+            setup.UserPermissions.Add(deny);
+            await setup.SaveChangesAsync();
+            Assert.False(await TenantMemberInvitationWriter.CanInviteAsync(current, db, default));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, sender, member.Id));
+            setup.UserPermissions.Remove(deny);
+            await setup.SaveChangesAsync();
+
+            // No external email is used. Even the test transport's token cannot
+            // activate the member before the submission transaction commits.
+            var unconfigured = new InvitationFixtureSender { IsConfigured = false };
+            await Assert.ThrowsAsync<TenantInvitationDeliveryException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, unconfigured, member.Id));
+            Assert.Null(unconfigured.Token);
+            var failed = new InvitationFixtureSender { Fail = true };
+            await Assert.ThrowsAsync<TenantInvitationDeliveryException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, failed, member.Id));
+            Assert.NotNull(failed.Token);
+            var password = "Fixture-" + Guid.NewGuid().ToString("N") + "!aA1";
+            TenantMemberInvitationWriter.ActivateRequest Request(string? token) => new(own.Slug, token, password);
+            async Task Reject(TenantMemberInvitationWriter.ActivateRequest request)
+            {
+                await using var anonymous = new IdentityDbContext(options.Options, new TenantContext());
+                await Assert.ThrowsAsync<TenantInvitationValidationException>(() =>
+                    TenantMemberInvitationWriter.ActivateAsync(anonymous, hasher, request));
+            }
+            await Reject(Request(failed.Token));
+            sender.BeforeSubmit = token => Reject(Request(token));
+            var receipt = await TenantMemberInvitationWriter.InviteAsync(current, db, sender, member.Id);
+            Assert.Equal("submitted", receipt.Status);
+            Assert.Equal("staff@example.test", sender.Recipient);
+            Assert.Equal(own.Slug, sender.Slug);
+            Assert.Equal(64, sender.Token!.Length);
+            var oldToken = sender.Token;
+
+            using var connection = database.CreateConnection();
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            var invitations = Q("TenantMemberInvitations");
+            var ledger = Q("TenantMemberLifecycleAuditEntries");
+            var targetWhere = $"{Q("TargetUserId")} = @target AND {Q("TenantId")} = @tenant";
+            var parameters = new { target = member.Id, tenant = own.Id };
+            var hashes = await connection.QueryAsync<byte[]>(
+                $"SELECT {Q("TokenHash")} FROM {invitations} WHERE {targetWhere} AND {Q("RevokedAtUtc")} IS NULL", parameters);
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(Convert.FromHexString(oldToken)), Assert.Single(hashes));
+            Assert.Equal(1, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {invitations} WHERE {targetWhere} AND {Q("RevokedAtUtc")} IS NOT NULL AND {Q("SubmittedAtUtc")} IS NULL", parameters));
+
+            var resend = new InvitationFixtureSender();
+            await TenantMemberInvitationWriter.InviteAsync(current, db, resend, member.Id);
+            Assert.NotEqual(oldToken, resend.Token);
+            await Reject(Request(oldToken));
+            await Reject(Request(resend.Token) with { TenantSlug = other.Slug });
+
+            // Separate contexts and simultaneous calls; one may observe a stale
+            // token, or a provider may abort its serializable transaction.
+            async Task<bool> Redeem()
+            {
+                await using var anonymous = new IdentityDbContext(options.Options, new TenantContext());
+                try { await TenantMemberInvitationWriter.ActivateAsync(anonymous, hasher, Request(resend.Token)); return true; }
+                catch (TenantInvitationValidationException) { return false; }
+                catch (DbUpdateConcurrencyException) { return false; }
+                catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return false; }
+                catch (SqlException e) when (e.Number is 1205 or 3960) { return false; }
+            }
+            var outcomes = await Task.WhenAll(Redeem(), Redeem());
+            Assert.Single(outcomes.Where(x => x));
+            await Reject(Request(resend.Token));
+            var activated = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == member.Id);
+            Assert.True(activated.IsActive);
+            Assert.True(activated.EmailConfirmed);
+            Assert.Equal(Microsoft.AspNetCore.Identity.PasswordVerificationResult.Success,
+                hasher.VerifyHashedPassword(activated, activated.PasswordHash, password));
+            Assert.False(await setup.UserRoles.IgnoreQueryFilters(["tenant"]).AnyAsync(x => x.UserId == member.Id));
+            Assert.False(await setup.UserPermissions.IgnoreQueryFilters(["tenant"]).AnyAsync(x => x.UserId == member.Id));
+            Assert.Equal(1, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {invitations} WHERE {targetWhere} AND {Q("UsedAtUtc")} IS NOT NULL", parameters));
+            var actions = (await connection.QueryAsync<string>($"SELECT {Q("Action")} FROM {ledger} WHERE {targetWhere}", parameters)).ToArray();
+            Assert.Equal(1, actions.Count(x => x == "create_inactive"));
+            Assert.Equal(3, actions.Count(x => x == "invite_issued"));
+            Assert.Equal(1, actions.Count(x => x == "invite_failed"));
+            Assert.Equal(2, actions.Count(x => x == "invite_submitted"));
+            Assert.Equal(1, actions.Count(x => x == "invite_activated"));
+            var auditResult = await TenantWorkspace.GetMemberAudit(current, db, new DefaultHttpContext(), memberId: member.Id);
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(auditResult).StatusCode);
+
+            // A changed registered recipient invalidates a submitted invitation.
+            var changedMember = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
+                new("changed.staff", "before@example.test", "Changed", "Staff"));
+            var changedSender = new InvitationFixtureSender();
+            await TenantMemberInvitationWriter.InviteAsync(current, db, changedSender, changedMember.Id);
+            var changed = await setup.Users.SingleAsync(x => x.Id == changedMember.Id);
+            changed.Email = "after@example.test";
+            changed.NormalizedEmail = "AFTER@EXAMPLE.TEST";
+            await setup.SaveChangesAsync();
+            await Reject(Request(changedSender.Token));
+
+            var expired = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
+                new("expired.staff", "expired@example.test", "Expired", "Staff"));
+            var expiredSender = new InvitationFixtureSender();
+            await TenantMemberInvitationWriter.InviteAsync(current, db, expiredSender, expired.Id);
+            var created = Q("CreatedAtUtc");
+            var expires = Q("ExpiresAtUtc");
+            var shift = database.Provider == DatabaseProvider.PostgreSql
+                ? $"{created} = {created} - interval '2 hours', {expires} = {expires} - interval '2 hours'"
+                : $"{created} = DATEADD(HOUR,-2,{created}), {expires} = DATEADD(HOUR,-2,{expires})";
+            Assert.Equal(1, await connection.ExecuteAsync($"UPDATE {invitations} SET {shift} WHERE {Q("TargetUserId")} = @target", new { target = expired.Id }));
+            await Reject(Request(expiredSender.Token));
+
+            // Force a real audit-insert failure on the disposable database;
+            // both activation and token use must roll back together.
+            var rollback = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
+                new("rollback.staff", "rollback@example.test", "Rollback", "Staff"));
+            var rollbackSender = new InvitationFixtureSender();
+            await TenantMemberInvitationWriter.InviteAsync(current, db, rollbackSender, rollback.Id);
+            await connection.ExecuteAsync($"DROP TABLE {ledger}");
+            await using var failedActivation = new IdentityDbContext(options.Options, new TenantContext());
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                TenantMemberInvitationWriter.ActivateAsync(failedActivation, hasher, Request(rollbackSender.Token)));
+            Assert.False((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == rollback.Id)).IsActive);
+            Assert.Equal(0, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {invitations} WHERE {Q("TargetUserId")} = @target AND {Q("UsedAtUtc")} IS NOT NULL",
+                new { target = rollback.Id }));
+            var unsent = new InvitationFixtureSender();
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, unsent, rollback.Id));
+            Assert.Null(unsent.Token);
+            Assert.Equal(1, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {invitations} WHERE {Q("TargetUserId")} = @target AND {Q("RevokedAtUtc")} IS NULL",
+                new { target = rollback.Id }));
+        }
+        finally
+        {
+            setup.ChangeTracker.Clear();
+            await setup.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private sealed class InvitationFixtureSender : ITenantInvitationSender
+    {
+        public bool IsConfigured { get; init; } = true;
+        public bool Fail { get; init; }
+        public string? Token { get; private set; }
+        public string? Recipient { get; private set; }
+        public string? Slug { get; private set; }
+        public Func<string, Task>? BeforeSubmit { get; set; }
+        public async Task SendAsync(string recipientEmail, string tenantSlug, string token, CancellationToken cancellationToken)
+        {
+            Token = token;
+            Recipient = recipientEmail;
+            Slug = tenantSlug;
+            if (BeforeSubmit is not null) await BeforeSubmit(token);
+            if (Fail) throw new InvalidOperationException("Synthetic mail failure.");
+        }
     }
 
     private static async Task AssertAppendOnlyLedgers(DatabaseConfiguration database)

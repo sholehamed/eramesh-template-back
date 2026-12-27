@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -35,7 +36,7 @@ public static class TenantPendingMemberWriter
     public static async Task<bool> CanCreateAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -169,18 +170,8 @@ public static class TenantPendingMemberWriter
                 VALUES ({Guid.NewGuid()},{tenantId},{member.Id},{actor},
                     {hash},{now},{expiry},{0})
                 """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberLifecycleAuditEntries]
-                    ([Id],[TenantId],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc])
-                VALUES ({Guid.NewGuid()},{tenantId},{actor},{member.Id},
-                    {"create_inactive"},SYSUTCDATETIME())
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberLifecycleAuditEntries]
-                    ([Id],[TenantId],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc])
-                VALUES ({Guid.NewGuid()},{tenantId},{actor},{member.Id},
-                    {"temp_issued"},SYSUTCDATETIME())
-                """, ct);
+            await TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, member.Id, "create_inactive", ct);
+            await TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, member.Id, "temp_issued", ct);
             await tx.CommitAsync(ct);
             return new CreateWithInitialPasswordResult(
                 new MemberView(member.Id, member.UserName, member.Email,
@@ -245,12 +236,7 @@ public static class TenantPendingMemberWriter
 
             // Independent, append-only SQL ledger. If the audit insert fails,
             // rollback also removes the new User.
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberLifecycleAuditEntries]
-                    ([Id], [TenantId], [ActorUserId], [TargetUserId], [Action], [OccurredAtUtc])
-                VALUES ({Guid.NewGuid()}, {tenantId}, {actor}, {member.Id},
-                    {"create_inactive"}, SYSUTCDATETIME())
-                """, ct);
+            await TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, member.Id, "create_inactive", ct);
             await tx.CommitAsync(ct);
 
             return new MemberView(member.Id, member.UserName, member.Email,
