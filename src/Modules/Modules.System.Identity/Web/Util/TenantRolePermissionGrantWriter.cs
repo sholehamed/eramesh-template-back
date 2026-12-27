@@ -21,25 +21,32 @@ public static class TenantRolePermissionGrantWriter
 {
     public sealed record ReplaceRequest(string? ExpectedVersion, IReadOnlyList<string>? Codes);
 
-    public static async Task<bool> CanEditAsync(
-        ITenantContext current, IdentityDbContext db, Guid roleId, CancellationToken ct)
+    public static async Task<bool> CanManageAsync(
+        ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
         if (current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
             !current.WritableTenantIds.Contains(tenantId) ||
-            !current.ReadableTenantIds.Contains(tenantId) || roleId == Guid.Empty)
+            !current.ReadableTenantIds.Contains(tenantId))
             return false;
 
-        // Both PAGE and ACTION must be independently effective. An explicit
-        // UserPermission deny overrides Owner. No non-owner can administer grants.
-        if (!await TenantWorkspacePermissionEvaluator.AllowsAsync(
-                current, db, TenantWorkspacePermissionCatalog.RolesRead, ct) ||
-            !await TenantWorkspacePermissionEvaluator.AllowsAsync(
-                current, db, TenantWorkspacePermissionCatalog.RolesAssignPermissions, ct) ||
-            !await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct))
+        // Both PAGE and ACTION must be independently effective.
+        return await TenantWorkspacePermissionEvaluator.AllowsAsync(
+                   current, db, TenantWorkspacePermissionCatalog.RolesRead, ct) &&
+               await TenantWorkspacePermissionEvaluator.AllowsAsync(
+                   current, db, TenantWorkspacePermissionCatalog.RolesAssignPermissions, ct) &&
+               await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct);
+    }
+
+    public static async Task<bool> CanEditAsync(
+        ITenantContext current, IdentityDbContext db, Guid roleId, CancellationToken ct)
+    {
+        if (roleId == Guid.Empty || !await CanManageAsync(current, db, ct))
             return false;
+        var actor = current.UserId!.Value;
+        var tenantId = current.ActiveTenantId!.Value;
 
         if (!await db.Roles.AsNoTracking().AnyAsync(r =>
                 r.Id == roleId && r.TenantId == tenantId &&
@@ -126,43 +133,7 @@ public static class TenantRolePermissionGrantWriter
             var tenantId = current.ActiveTenantId!.Value;
             var actor = current.UserId!.Value;
 
-            // The catalog must be complete and operator-owned. Do not allow a
-            // role write against inactive/missing/orphaned code definitions.
-            var keys = TenantWorkspacePermissionCatalog.Definitions
-                .Select(x => x.Key).ToArray();
-            var definitions = await db.Permissions.AsNoTracking()
-                .Where(p => keys.Contains(p.Code) && p.IsActive &&
-                    p.Resource != null &&
-                    p.Resource.Code == TenantPermissionCatalogSync.ResourceCode &&
-                    p.Resource.IsActive && p.Resource.Module != null &&
-                    p.Resource.Module.Code == TenantPermissionCatalogSync.ModuleCode &&
-                    p.Resource.Module.IsActive)
-                .Select(p => new { p.Id, p.Code, p.ResourceId })
-                .ToListAsync(ct);
-            if (definitions.Count != keys.Length ||
-                definitions.Select(x => x.Code).Distinct().Count() != keys.Length)
-                throw new TenantRoleGrantConflictException(
-                    "Tenant permission registry is not fully registered.");
-
-            var uis = await db.UiResources.AsNoTracking()
-                .Where(x => x.IsActive && x.ResourceId == definitions[0].ResourceId)
-                .Select(x => new { x.Id, x.Key, x.Type, x.Description }).ToListAsync(ct);
-            var definitionIds = definitions.Select(p => p.Id).ToArray();
-            var uiLinks = await db.PermissionUiResources.AsNoTracking()
-                .Where(x => definitionIds.Contains(x.PermissionId))
-                .Select(x => new { x.PermissionId, x.UiResourceId }).ToListAsync(ct);
-
-            foreach (var d in TenantWorkspacePermissionCatalog.Definitions)
-            {
-                var permission = definitions.Single(x => x.Code == d.Key);
-                var ui = uis.SingleOrDefault(x => x.Key == d.UiKey &&
-                    x.Type == (d.Kind == "PAGE" ? UiResourceType.PAGE : UiResourceType.ACTION) &&
-                    x.Description == (d.Kind == "PAGE" ? d.Route : null));
-                if (ui is null || uiLinks.Count(x => x.PermissionId == permission.Id &&
-                        x.UiResourceId == ui.Id) != 1)
-                    throw new TenantRoleGrantConflictException(
-                        "Tenant UI permission registry needs reviewed apply.");
-            }
+            var definitions = await ReadGrantRegistryAsync(db, ct);
 
             var currentRole = await db.Roles.AsNoTracking()
                 .Where(x => x.Id == roleId && x.TenantId == tenantId &&
@@ -220,6 +191,59 @@ public static class TenantRolePermissionGrantWriter
             await tx.CommitAsync(ct);
             return Convert.ToBase64String(next);
         });
+    }
+
+    private sealed record GrantDefinition(Guid Id, string Code, Guid? ResourceId);
+
+    // Keep readiness and transactional write validation on the same contract.
+    public static async Task<bool> IsRegistryReadyAsync(IdentityDbContext db, CancellationToken ct)
+    {
+        if (!TenantSecuritySql.Supports(db)) return false;
+        try { await ReadGrantRegistryAsync(db, ct); return true; }
+        catch (TenantRoleGrantConflictException) { return false; }
+    }
+
+    private static async Task<List<GrantDefinition>> ReadGrantRegistryAsync(IdentityDbContext db, CancellationToken ct)
+    {
+        // The catalog must be complete and operator-owned. Do not allow a
+        // role write against inactive/missing/orphaned code definitions.
+        var keys = TenantWorkspacePermissionCatalog.Definitions
+            .Select(x => x.Key).ToArray();
+        var definitions = await db.Permissions.AsNoTracking()
+            .Where(p => keys.Contains(p.Code) && p.IsActive &&
+                p.Resource != null &&
+                p.Resource.Code == TenantPermissionCatalogSync.ResourceCode &&
+                p.Resource.IsActive && p.Resource.Module != null &&
+                p.Resource.Module.Code == TenantPermissionCatalogSync.ModuleCode &&
+                p.Resource.Module.IsActive)
+            .Select(p => new GrantDefinition(p.Id, p.Code, p.ResourceId))
+            .ToListAsync(ct);
+        if (definitions.Count != keys.Length ||
+            definitions.Select(x => x.Code).Distinct().Count() != keys.Length)
+            throw new TenantRoleGrantConflictException(
+                "Tenant permission registry is not fully registered.");
+    
+        var uis = await db.UiResources.AsNoTracking()
+            .Where(x => x.IsActive && x.ResourceId == definitions[0].ResourceId)
+            .Select(x => new { x.Id, x.Key, x.Type, x.Description }).ToListAsync(ct);
+        var definitionIds = definitions.Select(p => p.Id).ToArray();
+        var uiLinks = await db.PermissionUiResources.AsNoTracking()
+            .Where(x => definitionIds.Contains(x.PermissionId))
+            .Select(x => new { x.PermissionId, x.UiResourceId }).ToListAsync(ct);
+    
+        foreach (var d in TenantWorkspacePermissionCatalog.Definitions)
+        {
+            var permission = definitions.Single(x => x.Code == d.Key);
+            var matchingUi = uis.Where(x => x.Key == d.UiKey &&
+                x.Type == (d.Kind == "PAGE" ? UiResourceType.PAGE : UiResourceType.ACTION) &&
+                x.Description == (d.Kind == "PAGE" ? d.Route : null)).ToArray();
+            if (matchingUi.Length != 1 || uiLinks.Count(x => x.PermissionId == permission.Id &&
+                        x.UiResourceId == matchingUi[0].Id) != 1)
+                throw new TenantRoleGrantConflictException(
+                    "Tenant UI permission registry needs reviewed apply.");
+        }
+
+        return definitions;
     }
 
     private static Task WriteAuditAsync(
