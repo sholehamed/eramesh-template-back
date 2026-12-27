@@ -118,8 +118,11 @@ public sealed class ProviderContractTests
 
         try
         {
-            // Candidate relational model only, not the migration-only SQL objects.
-            Assert.True(await db.Database.EnsureCreatedAsync());
+            // Committed migrations include migration-only ledger objects.
+            await db.Database.MigrateAsync();
+            await db.Database.MigrateAsync();
+            Assert.NotEmpty(await db.Database.GetAppliedMigrationsAsync());
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
             var first = new Tenant { Name = "First", Slug = "first", CreatedAt = DateTime.UtcNow };
             var second = new Tenant { Name = "Second", Slug = "second", CreatedAt = DateTime.UtcNow };
             db.Tenants.AddRange(first, second);
@@ -143,11 +146,62 @@ public sealed class ProviderContractTests
             await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
             db.ChangeTracker.Clear();
             Assert.Equal(3, await db.Branches.CountAsync());
+            await AssertAppendOnlyLedgers(database);
         }
         finally
         {
             db.ChangeTracker.Clear();
             await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private static async Task AssertAppendOnlyLedgers(DatabaseConfiguration database)
+    {
+        // Fixed identifiers from historical migrations; only values are parameters.
+        (string Table, string[] Columns)[] ledgers =
+        [
+            ("PlatformGrantAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "Kind", "TargetId", "RelatedId", "Action" }),
+            ("PlatformAccessDenialAuditEntries", new[] { "Id", "TenantId", "HttpMethod", "RouteTemplate", "Outcome" }),
+            ("TenantRoleGrantAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "RoleId", "PermissionId", "PermissionCode", "Action" }),
+            ("TenantRoleChangeAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "RoleId", "Action", "CurrentName", "CurrentActive" }),
+            ("TenantMemberRoleAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "TargetUserId", "RoleId", "RoleName", "Action" }),
+            ("TenantMemberLifecycleAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "TargetUserId", "Action" }),
+            ("TenantGroupChangeAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "GroupId", "Action", "CurrentName", "CurrentActive" }),
+            ("TenantGroupMembershipAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "GroupId", "TargetUserId", "Action" }),
+            ("TenantGroupRoleAuditEntries", new[] { "Id", "TenantId", "ActorUserId", "GroupId", "RoleId", "RoleName", "Action" }),
+            ("SystemAccountLifecycleAuditEntries", new[] { "Id", "ActorUserId", "TargetUserId", "Action" })
+        ];
+        string Quote(string identifier) => database.Provider == DatabaseProvider.PostgreSql
+            ? $"\"{identifier}\"" : $"[{identifier}]";
+        using var connection = database.CreateConnection();
+        foreach (var ledger in ledgers)
+        {
+            var id = Guid.NewGuid();
+            var parameters = new DynamicParameters();
+            foreach (var column in ledger.Columns)
+            {
+                object value = column switch
+                {
+                    "Id" => id,
+                    "CurrentActive" => true,
+                    "Action" => ledger.Table == "SystemAccountLifecycleAuditEntries" ? "create_inactive" : "sample",
+                    "HttpMethod" => "GET",
+                    "Kind" or "PermissionCode" or "RoleName" or "CurrentName" or "RouteTemplate" or "Outcome" => "sample",
+                    _ => Guid.NewGuid()
+                };
+                parameters.Add(column, value);
+            }
+            var table = Quote(ledger.Table);
+            var columnList = string.Join(", ", ledger.Columns.Select(Quote));
+            var valueList = string.Join(", ", ledger.Columns.Select(column => "@" + column));
+            await connection.ExecuteAsync($"INSERT INTO {table} ({columnList}) VALUES ({valueList})", parameters);
+            var key = Quote("Id");
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                connection.ExecuteAsync($"UPDATE {table} SET {key} = {key} WHERE {key} = @id", new { id }));
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                connection.ExecuteAsync($"DELETE FROM {table} WHERE {key} = @id", new { id }));
+            Assert.Equal(1, await connection.QuerySingleAsync<int>(
+                $"SELECT COUNT(*) FROM {table} WHERE {key} = @id", new { id }));
         }
     }
 
