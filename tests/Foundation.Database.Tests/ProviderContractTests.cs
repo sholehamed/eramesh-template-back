@@ -1179,8 +1179,25 @@ public sealed class ProviderContractTests
             var groupRoleVersion = await TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, membershipVersion), scope);
             Assert.NotEqual(membershipVersion, groupRoleVersion);
             var memberVersion = Convert.ToBase64String(await db.Users.AsNoTracking().Where(x => x.Id == member.Id).Select(x => x.RowVersion).SingleAsync());
+            var memberMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
+                await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
+            Assert.True(memberMatrix.CanEdit);
+            Assert.Equal(memberVersion, memberMatrix.Version);
+            Assert.Equal(role.Id, Assert.Single(memberMatrix.Roles).Id);
+            Assert.False(Assert.Single(memberMatrix.Roles).Assigned);
+            var selfMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
+                await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), actor.Id, default)).Value!;
+            Assert.False(selfMatrix.CanEdit);
+            await Assert.ThrowsAsync<TenantMemberRoleValidationException>(() =>
+                TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, [foreignRole.Id]), default, scope));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, actor.Id, new(selfMatrix.Version, [role.Id]), default, scope));
             var assignedVersion = await TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, [role.Id]), default, scope);
             Assert.NotEqual(memberVersion, assignedVersion);
+            var assignedMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
+                await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
+            Assert.Equal(assignedVersion, assignedMatrix.Version);
+            Assert.True(Assert.Single(assignedMatrix.Roles).Assigned);
             await Assert.ThrowsAsync<TenantMemberRoleConflictException>(() =>
                 TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, []), default, scope));
             Assert.Single(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id && x.UserId == member.Id).ToListAsync());
@@ -1197,6 +1214,13 @@ public sealed class ProviderContractTests
             Assert.Empty(await db.GroupRoles.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
             Assert.Empty(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
             Assert.False((await TenantRoleLifecycleWriter.ChangeStateAsync(current, db, role.Id, new(false, revokedGrant))).IsActive);
+            var inactiveMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberRoleAssignmentWriter.AssignmentMatrix>>(
+                await TenantWorkspace.GetMemberRoles(current, db, new DefaultHttpContext(), member.Id, default)).Value!;
+            Assert.False(Assert.Single(inactiveMatrix.Roles).IsActive);
+            Assert.False(Assert.Single(inactiveMatrix.Roles).Assigned);
+            await Assert.ThrowsAsync<TenantMemberRoleConflictException>(() =>
+                TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(revokedMember, [role.Id]), default, scope));
+            Assert.Empty(await db.UserRoles.AsNoTracking().Where(x => x.UserId == member.Id && x.RoleId == role.Id).ToListAsync());
             Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
             Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(await TenantWorkspace.GetGroupAudit(current, db, new DefaultHttpContext(), group.Id)).StatusCode);
 
