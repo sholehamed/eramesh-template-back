@@ -24,7 +24,10 @@ public static class TenantGroupMemberAssignmentWriter
     public sealed record MemberItem(Guid Id, string UserName, bool Assigned);
     public sealed record MembersPage(
         Guid GroupId, string GroupName, string Version, bool GroupIsActive, bool CanEdit,
-        IReadOnlyList<MemberItem> Items, int Page, bool HasNext);
+        IReadOnlyList<MemberItem> Items, int Page, bool HasNext)
+    {
+        public int TotalCount { get; init; }
+    }
 
     public static async Task<bool> CanManageAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
@@ -112,6 +115,7 @@ public static class TenantGroupMemberAssignmentWriter
                 ur.UserId == u.Id && ur.Role.TenantId == tenantId &&
                 ur.Role.NormalizedName == "OWNER" &&
                 ur.Role.Scope != RoleScope.System));
+        var totalCount = await all.CountAsync(ct);
         var rows = await all.OrderBy(u => u.UserName).ThenBy(u => u.Id)
             .Skip((page - 1) * 20).Take(21)
             .Select(u => new MemberItem(u.Id, u.UserName,
@@ -122,7 +126,7 @@ public static class TenantGroupMemberAssignmentWriter
         return new MembersPage(group.Id, group.Name,
             Convert.ToBase64String(group.RowVersion ?? []), group.IsActive,
             await CanManageAsync(current, db, ct),
-            rows.Take(20).ToArray(), page, rows.Count > 20);
+            rows.Take(20).ToArray(), page, rows.Count > 20) { TotalCount = totalCount };
     }
 
     public static async Task<string> ChangeAsync(
