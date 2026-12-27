@@ -74,6 +74,13 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         Assert.Equal(1, roles.Value!.TotalCount);
         Assert.Equal(localRole.Id, Assert.Single(roles.Value.Items).Id);
         Assert.False(roles.Value.HasNext);
+        var detail = Assert.IsType<Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceRoleDto>>>(
+            await TenantWorkspace.GetRoles(current, db, new DefaultHttpContext(), roleId: localRole.Id));
+        Assert.False(Assert.Single(detail.Value!.Items).CanModify ?? true);
+        var foreign = Assert.IsType<Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceRoleDto>>>(
+            await TenantWorkspace.GetRoles(current, db, new DefaultHttpContext(), roleId: foreignRole.Id));
+        Assert.Empty(foreign.Value!.Items);
+        Assert.Equal(0, foreign.Value.TotalCount);
     }
 
     [Fact]
