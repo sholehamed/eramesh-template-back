@@ -1329,7 +1329,31 @@ public sealed class ProviderContractTests
             await Assert.ThrowsAsync<TenantGroupRoleConflictException>(() =>
                 TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, revokedGroupMember), scope));
             Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
-            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(await TenantWorkspace.GetGroupAudit(current, db, new DefaultHttpContext(), group.Id)).StatusCode);
+            var groupAuditHttp = new DefaultHttpContext();
+            var groupAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantGroupSecurityAuditReader.Page>>(
+                await TenantWorkspace.GetGroupAudit(current, db, groupAuditHttp, group.Id)).Value!;
+            Assert.Equal("no-store", groupAuditHttp.Response.Headers.CacheControl.ToString());
+            Assert.Equal(group.Id, groupAudit.GroupId);
+            Assert.Equal(7, groupAudit.Items.Count);
+            Assert.False(groupAudit.HasNext);
+            Assert.Equal(new TenantGroupSecurityAuditReader.Integrity(0, 0, 0, 0, 0, 0, 0), groupAudit.Integrity);
+            Assert.All(groupAudit.Items, entry => Assert.Equal(actor.Id, entry.ActorUserId));
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetGroupAudit(current, db, new DefaultHttpContext(), hiddenGroup.Id)).StatusCode);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetGroupAudit(nonOwner, db, new DefaultHttpContext(), group.Id)).StatusCode);
+            var memberAuditHttp = new DefaultHttpContext();
+            var memberAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberAuditReader.Page>>(
+                await TenantWorkspace.GetMemberAudit(current, db, memberAuditHttp, memberId: member.Id)).Value!;
+            Assert.Equal("no-store", memberAuditHttp.Response.Headers.CacheControl.ToString());
+            Assert.Equal(2, memberAudit.Items.Count);
+            Assert.All(memberAudit.Items, entry => {
+                Assert.Equal(member.Id, entry.TargetUserId);
+                Assert.Equal("member_role", entry.Category);
+            });
+            Assert.False(memberAudit.HasNext);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMemberAudit(nonOwner, db, new DefaultHttpContext(), memberId: member.Id)).StatusCode);
 
             using var connection = database.CreateConnection();
             string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
