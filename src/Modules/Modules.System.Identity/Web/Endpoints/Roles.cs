@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Infrastructure.Persistence;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 ﻿using Microsoft.AspNetCore.Routing;
 using Modules.System.Identity.Application.Features.Roles.Commands;
 using Modules.System.Identity.Application.Features.Roles.Queries;
@@ -82,7 +83,7 @@ public class Roles : EndpointGroupBase
         catch (PlatformRoleGrantConflictException) { return TypedResults.Conflict(); }
     }
     public async Task<Results<Ok<RolePermissionTreeResponseDto>, ForbidHttpResult>> RolePermissionsTree(
-        IDispatcher sender, Modules.System.Identity.Infrastructure.Persistence.Interceptors.AuthorizedPlatformMasterWrite gateway,
+        IDispatcher sender, AuthorizedPlatformMasterWrite gateway,
         HttpContext http, Guid roleId, CancellationToken cancellationToken)
     {
         try
