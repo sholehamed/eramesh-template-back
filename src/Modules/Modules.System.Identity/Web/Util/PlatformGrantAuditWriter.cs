@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Infrastructure.Shared.Observability;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 
@@ -6,13 +7,13 @@ namespace Modules.System.Identity.Web.Util;
 
 /// <summary>
 /// SQL-backed append-only audit. The caller must already hold the validated
-/// master write scope and its SQL Server transaction. All values except the
-/// fixed, code-controlled operation names are parameterized by EF.
+/// master write scope and its provider transaction. All values are bound
+/// as typed parameters by the infrastructure adapter.
 /// Any audit insert failure must fail the entire grant transaction.
 /// </summary>
 internal static class PlatformGrantAuditWriter
 {
-    internal static Task RecordAsync(
+    internal static async Task RecordAsync(
         IdentityDbContext database, Guid actorUserId, string kind,
         Guid targetId, Guid relatedId, string action,
         bool? previousGrant, bool? currentGrant,
@@ -30,13 +31,9 @@ internal static class PlatformGrantAuditWriter
 
         var id = Guid.NewGuid();
         var masterId = DefaultSeedData.MasterTenant.Id;
-        return database.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[PlatformGrantAuditEntries]
-                ([Id], [TenantId], [ActorUserId], [Kind], [TargetId],
-                 [RelatedId], [Action], [PreviousGrant], [CurrentGrant])
-            VALUES
-                ({id}, {masterId}, {actorUserId}, {kind}, {targetId},
-                 {relatedId}, {action}, {previousGrant}, {currentGrant})
-            """, cancellationToken);
+        await using var command = IdentityAuditSql.GrantCommand(database, id, masterId, actorUserId,
+            kind, targetId, relatedId, action, previousGrant, currentGrant);
+        if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(command, cancellationToken) != 1)
+            throw new InvalidOperationException("Platform grant audit insert failed.");
     }
 }

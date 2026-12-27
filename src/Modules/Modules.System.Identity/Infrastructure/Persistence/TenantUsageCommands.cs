@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Npgsql;
-using NpgsqlTypes;
+using Infrastructure.Shared.Persistence;
 
 namespace Modules.System.Identity.Infrastructure.Persistence;
 
@@ -75,17 +75,7 @@ internal sealed class TenantUsageCommands(IdentityDbContext db)
     }
 
     public static void Add(DbCommand cmd, string name, DbType type, object value, int? size = null)
-    {
-        var parameter = cmd.CreateParameter();
-        parameter.ParameterName = name;
-        if (parameter is NpgsqlParameter pg && type == DbType.DateTime2)
-            pg.NpgsqlDbType = NpgsqlDbType.TimestampTz;
-        else
-            parameter.DbType = type;
-        if (size.HasValue) parameter.Size = size.Value;
-        parameter.Value = value;
-        cmd.Parameters.Add(parameter);
-    }
+        => ProviderDbCommand.AddParameter(cmd, name, type, value, size);
 
     public async Task<bool> LockAsync(Guid tenant, string code, DateTime? start, CancellationToken ct)
     {

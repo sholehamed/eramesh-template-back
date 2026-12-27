@@ -1,0 +1,346 @@
+using System.Data;
+using System.Data.Common;
+using Infrastructure.Shared.Persistence;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Npgsql;
+
+namespace Modules.System.Identity.Infrastructure.Persistence;
+
+/// <summary>Fixed, tenant-scoped SQL for the SQL-owned Identity audit ledgers.</summary>
+internal static class IdentityAuditSql
+{
+    internal enum Query { MemberTimeline, GroupTimeline, GroupIntegrity }
+
+    public static bool Supports(IdentityDbContext db) =>
+        db.Database.IsSqlServer() || db.Database.IsNpgsql();
+
+    public static DbCommand ReadCommand(IdentityDbContext db, Query query, Guid tenantId,
+        Guid? subjectId, int skip = 0, int take = 0)
+    {
+        if (!Supports(db)) throw new NotSupportedException("Unsupported Identity audit provider.");
+        var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+        cmd.CommandText = db.Database.IsNpgsql() ? PostgreSql(query) : SqlServer(query);
+        ProviderDbCommand.AddParameter(cmd, "@tenantId", DbType.Guid, tenantId);
+        ProviderDbCommand.AddParameter(cmd, query == Query.MemberTimeline ? "@memberId" : "@groupId",
+            DbType.Guid, (object?)subjectId ?? DBNull.Value);
+        if (query != Query.GroupIntegrity)
+        {
+            ProviderDbCommand.AddParameter(cmd, "@skip", DbType.Int32, skip);
+            ProviderDbCommand.AddParameter(cmd, "@take", DbType.Int32, take);
+        }
+        return cmd;
+    }
+
+    // Independent denial persistence must not enlist even in an ambient
+    // TransactionScope, not only an EF local transaction.
+    public static DbConnection CreateIndependentConnection(IDbConnection factory) => factory switch
+    {
+        SqlConnection => new SqlConnection(new SqlConnectionStringBuilder(factory.ConnectionString)
+            { Enlist = false }.ConnectionString),
+        NpgsqlConnection => new NpgsqlConnection(new NpgsqlConnectionStringBuilder(factory.ConnectionString)
+            { Enlist = false }.ConnectionString),
+        _ => throw new NotSupportedException("Unsupported Identity audit provider.")
+    };
+
+    public static DbCommand DenialCommand(DbConnection connection, Guid id, Guid master, Guid? actor,
+        string method, string route, string outcome)
+    {
+        var cmd = connection.CreateCommand();
+        cmd.CommandText = connection switch
+        {
+            SqlConnection => """
+                INSERT INTO [dbo].[PlatformAccessDenialAuditEntries]
+                    ([Id], [TenantId], [ActorUserId], [HttpMethod], [RouteTemplate], [Outcome])
+                VALUES (@id, @master, @actor, @method, @route, @outcome);
+                """,
+            NpgsqlConnection => """
+                INSERT INTO "PlatformAccessDenialAuditEntries"
+                    ("Id", "TenantId", "ActorUserId", "HttpMethod", "RouteTemplate", "Outcome")
+                VALUES (@id, @master, @actor, @method, @route, @outcome);
+                """,
+            _ => throw new NotSupportedException("Unsupported Identity audit provider.")
+        };
+        ProviderDbCommand.AddParameter(cmd, "@id", DbType.Guid, id);
+        ProviderDbCommand.AddParameter(cmd, "@master", DbType.Guid, master);
+        ProviderDbCommand.AddParameter(cmd, "@actor", DbType.Guid, (object?)actor ?? DBNull.Value);
+        ProviderDbCommand.AddParameter(cmd, "@method", DbType.String, method, 8);
+        ProviderDbCommand.AddParameter(cmd, "@route", DbType.String, route, 256);
+        ProviderDbCommand.AddParameter(cmd, "@outcome", DbType.String, outcome, 16);
+        return cmd;
+    }
+
+    public static DbCommand GrantCommand(IdentityDbContext db, Guid id, Guid master, Guid actor,
+        string kind, Guid target, Guid related, string action, bool? previous, bool? current)
+    {
+        if (!Supports(db)) throw new NotSupportedException("Unsupported Identity audit provider.");
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction()
+            ?? throw new InvalidOperationException("Grant audit requires the caller transaction.");
+        var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = db.Database.IsNpgsql()
+            ? """
+              INSERT INTO "PlatformGrantAuditEntries"
+                  ("Id", "TenantId", "ActorUserId", "Kind", "TargetId", "RelatedId", "Action", "PreviousGrant", "CurrentGrant")
+              VALUES (@id, @master, @actor, @kind, @target, @related, @action, @previous, @current);
+              """
+            : """
+              INSERT INTO [dbo].[PlatformGrantAuditEntries]
+                  ([Id], [TenantId], [ActorUserId], [Kind], [TargetId], [RelatedId], [Action], [PreviousGrant], [CurrentGrant])
+              VALUES (@id, @master, @actor, @kind, @target, @related, @action, @previous, @current);
+              """;
+        ProviderDbCommand.AddParameter(cmd, "@id", DbType.Guid, id);
+        ProviderDbCommand.AddParameter(cmd, "@master", DbType.Guid, master);
+        ProviderDbCommand.AddParameter(cmd, "@actor", DbType.Guid, actor);
+        ProviderDbCommand.AddParameter(cmd, "@kind", DbType.String, kind, 32);
+        ProviderDbCommand.AddParameter(cmd, "@target", DbType.Guid, target);
+        ProviderDbCommand.AddParameter(cmd, "@related", DbType.Guid, related);
+        ProviderDbCommand.AddParameter(cmd, "@action", DbType.String, action, 16);
+        ProviderDbCommand.AddParameter(cmd, "@previous", DbType.Boolean, (object?)previous ?? DBNull.Value);
+        ProviderDbCommand.AddParameter(cmd, "@current", DbType.Boolean, (object?)current ?? DBNull.Value);
+        return cmd;
+    }
+
+    // Text GUID ordering is a stable cross-provider tie breaker (native SQL
+    // Server uniqueidentifier sort order differs from PostgreSQL uuid).
+    private static string SqlServer(Query query) => query switch
+    {
+        Query.MemberTimeline => """
+            WITH [events] AS
+            (
+                SELECT [Id], [ActorUserId], [TargetUserId], [Action],
+                    [OccurredAtUtc],
+                    CAST(N'member' AS nvarchar(16)) AS [Category],
+                    CAST(NULL AS nvarchar(100)) AS [RoleName]
+                FROM [dbo].[TenantMemberLifecycleAuditEntries]
+                WHERE [TenantId] = @tenantId
+                  AND (@memberId IS NULL OR [TargetUserId] = @memberId)
+                UNION ALL
+                SELECT [Id], [ActorUserId], [TargetUserId], [Action],
+                    [OccurredAtUtc],
+                    CAST(N'member_role' AS nvarchar(16)) AS [Category],
+                    [RoleName]
+                FROM [dbo].[TenantMemberRoleAuditEntries]
+                WHERE [TenantId] = @tenantId
+                  AND (@memberId IS NULL OR [TargetUserId] = @memberId)
+            )
+            SELECT e.[Id], e.[Category], e.[Action], e.[OccurredAtUtc],
+                e.[ActorUserId], actor.[UserName],
+                e.[TargetUserId], target.[UserName], e.[RoleName]
+            FROM [events] e
+            LEFT JOIN [dbo].[Users] actor
+              ON actor.[Id] = e.[ActorUserId] AND actor.[TenantId] = @tenantId
+            LEFT JOIN [dbo].[Users] target
+              ON target.[Id] = e.[TargetUserId] AND target.[TenantId] = @tenantId
+            ORDER BY e.[OccurredAtUtc] DESC, CONVERT(char(36), e.[Id]) COLLATE Latin1_General_100_BIN2 DESC
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
+        Query.GroupTimeline => """
+            WITH [events] AS
+            (
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'group' AS nvarchar(24)) AS [Category],
+                    CAST(NULL AS uniqueidentifier) AS [TargetUserId],
+                    CAST(NULL AS uniqueidentifier) AS [RoleId],
+                    CAST(NULL AS nvarchar(100)) AS [RoleName],
+                    [PreviousName], [CurrentName], [PreviousActive], [CurrentActive]
+                FROM [dbo].[TenantGroupChangeAuditEntries]
+                WHERE [TenantId] = @tenantId AND [GroupId] = @groupId
+                UNION ALL
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'group_member' AS nvarchar(24)) AS [Category],
+                    [TargetUserId], CAST(NULL AS uniqueidentifier),
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS nvarchar(100)),
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS bit), CAST(NULL AS bit)
+                FROM [dbo].[TenantGroupMembershipAuditEntries]
+                WHERE [TenantId] = @tenantId AND [GroupId] = @groupId
+                UNION ALL
+                SELECT [Id], [ActorUserId], [OccurredAtUtc], [Action],
+                    CAST(N'group_role' AS nvarchar(24)) AS [Category],
+                    CAST(NULL AS uniqueidentifier), [RoleId], [RoleName],
+                    CAST(NULL AS nvarchar(100)), CAST(NULL AS nvarchar(100)),
+                    CAST(NULL AS bit), CAST(NULL AS bit)
+                FROM [dbo].[TenantGroupRoleAuditEntries]
+                WHERE [TenantId] = @tenantId AND [GroupId] = @groupId
+            )
+            SELECT e.[Id], e.[Category], e.[Action], e.[OccurredAtUtc],
+                e.[ActorUserId], actor.[UserName],
+                e.[TargetUserId], target.[UserName],
+                e.[RoleId], e.[RoleName], e.[PreviousName], e.[CurrentName],
+                e.[PreviousActive], e.[CurrentActive]
+            FROM [events] e
+            LEFT JOIN [dbo].[Users] actor
+              ON actor.[Id] = e.[ActorUserId] AND actor.[TenantId] = @tenantId
+            LEFT JOIN [dbo].[Users] target
+              ON target.[Id] = e.[TargetUserId] AND target.[TenantId] = @tenantId
+            ORDER BY e.[OccurredAtUtc] DESC, CONVERT(char(36), e.[Id]) COLLATE Latin1_General_100_BIN2 DESC
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
+        Query.GroupIntegrity => """
+            SELECT
+              (SELECT COUNT(*) FROM [dbo].[UserGroups] ug
+               WHERE ug.[TenantId] = @tenantId AND ug.[GroupId] = @groupId),
+              (SELECT COUNT(*) FROM [dbo].[GroupRoles] gr
+               WHERE gr.[TenantId] = @tenantId AND gr.[GroupId] = @groupId),
+              (SELECT COUNT(*) FROM [dbo].[UserGroups] ug
+               WHERE ug.[TenantId] = @tenantId AND ug.[GroupId] = @groupId
+                 AND EXISTS
+                   (SELECT 1 FROM [dbo].[UserRoles] ur
+                    INNER JOIN [dbo].[Roles] ownerRole
+                      ON ownerRole.[Id] = ur.[RoleId] AND ownerRole.[TenantId] = @tenantId
+                    WHERE ur.[TenantId] = @tenantId
+                      AND ur.[UserId] = ug.[UserId]
+                      AND ownerRole.[NormalizedName] = N'OWNER')),
+              (SELECT COUNT(*) FROM [dbo].[UserGroups] ug
+               LEFT JOIN [dbo].[Users] u
+                 ON u.[Id] = ug.[UserId] AND u.[TenantId] = @tenantId
+               WHERE ug.[TenantId] = @tenantId AND ug.[GroupId] = @groupId
+                 AND (u.[Id] IS NULL OR u.[UserType] <> 2)),
+              (SELECT COUNT(*) FROM [dbo].[GroupRoles] gr
+               LEFT JOIN [dbo].[Roles] r
+                 ON r.[Id] = gr.[RoleId] AND r.[TenantId] = @tenantId
+               WHERE gr.[TenantId] = @tenantId AND gr.[GroupId] = @groupId
+                 AND (r.[Id] IS NULL OR r.[NormalizedName] = N'OWNER'
+                   OR r.[Scope] <> 2)),
+              (SELECT COUNT(*) FROM [dbo].[UserGroups] ug
+               WHERE ug.[TenantId] = @tenantId AND ug.[GroupId] = @groupId
+                 AND NOT EXISTS
+                   (SELECT 1 FROM [dbo].[TenantGroupMembershipAuditEntries] audit
+                    WHERE audit.[TenantId] = ug.[TenantId]
+                      AND audit.[GroupId] = ug.[GroupId]
+                      AND audit.[TargetUserId] = ug.[UserId]
+                      AND audit.[Action] = N'grant')),
+              (SELECT COUNT(*) FROM [dbo].[GroupRoles] gr
+               WHERE gr.[TenantId] = @tenantId AND gr.[GroupId] = @groupId
+                 AND NOT EXISTS
+                   (SELECT 1 FROM [dbo].[TenantGroupRoleAuditEntries] audit
+                    WHERE audit.[TenantId] = gr.[TenantId]
+                      AND audit.[GroupId] = gr.[GroupId]
+                      AND audit.[RoleId] = gr.[RoleId]
+                      AND audit.[Action] = N'grant'));
+            """,
+        _ => throw new ArgumentOutOfRangeException(nameof(query))
+    };
+
+    private static string PostgreSql(Query query) => query switch
+    {
+        Query.MemberTimeline => """
+            WITH "events" AS
+            (
+                SELECT "Id", "ActorUserId", "TargetUserId", "Action",
+                    "OccurredAtUtc",
+                    CAST('member' AS varchar(16)) AS "Category",
+                    CAST(NULL AS varchar(100)) AS "RoleName"
+                FROM "TenantMemberLifecycleAuditEntries"
+                WHERE "TenantId" = @tenantId
+                  AND (@memberId IS NULL OR "TargetUserId" = @memberId)
+                UNION ALL
+                SELECT "Id", "ActorUserId", "TargetUserId", "Action",
+                    "OccurredAtUtc",
+                    CAST('member_role' AS varchar(16)) AS "Category",
+                    "RoleName"
+                FROM "TenantMemberRoleAuditEntries"
+                WHERE "TenantId" = @tenantId
+                  AND (@memberId IS NULL OR "TargetUserId" = @memberId)
+            )
+            SELECT e."Id", e."Category", e."Action", e."OccurredAtUtc",
+                e."ActorUserId", actor."UserName",
+                e."TargetUserId", target."UserName", e."RoleName"
+            FROM "events" e
+            LEFT JOIN "Users" actor
+              ON actor."Id" = e."ActorUserId" AND actor."TenantId" = @tenantId
+            LEFT JOIN "Users" target
+              ON target."Id" = e."TargetUserId" AND target."TenantId" = @tenantId
+            ORDER BY e."OccurredAtUtc" DESC, CAST(e."Id" AS text) COLLATE "C" DESC
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
+        Query.GroupTimeline => """
+            WITH "events" AS
+            (
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('group' AS varchar(24)) AS "Category",
+                    CAST(NULL AS uuid) AS "TargetUserId",
+                    CAST(NULL AS uuid) AS "RoleId",
+                    CAST(NULL AS varchar(100)) AS "RoleName",
+                    "PreviousName", "CurrentName", "PreviousActive", "CurrentActive"
+                FROM "TenantGroupChangeAuditEntries"
+                WHERE "TenantId" = @tenantId AND "GroupId" = @groupId
+                UNION ALL
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('group_member' AS varchar(24)) AS "Category",
+                    "TargetUserId", CAST(NULL AS uuid),
+                    CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)),
+                    CAST(NULL AS varchar(100)), CAST(NULL AS boolean), CAST(NULL AS boolean)
+                FROM "TenantGroupMembershipAuditEntries"
+                WHERE "TenantId" = @tenantId AND "GroupId" = @groupId
+                UNION ALL
+                SELECT "Id", "ActorUserId", "OccurredAtUtc", "Action",
+                    CAST('group_role' AS varchar(24)) AS "Category",
+                    CAST(NULL AS uuid), "RoleId", "RoleName",
+                    CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)),
+                    CAST(NULL AS boolean), CAST(NULL AS boolean)
+                FROM "TenantGroupRoleAuditEntries"
+                WHERE "TenantId" = @tenantId AND "GroupId" = @groupId
+            )
+            SELECT e."Id", e."Category", e."Action", e."OccurredAtUtc",
+                e."ActorUserId", actor."UserName",
+                e."TargetUserId", target."UserName",
+                e."RoleId", e."RoleName", e."PreviousName", e."CurrentName",
+                e."PreviousActive", e."CurrentActive"
+            FROM "events" e
+            LEFT JOIN "Users" actor
+              ON actor."Id" = e."ActorUserId" AND actor."TenantId" = @tenantId
+            LEFT JOIN "Users" target
+              ON target."Id" = e."TargetUserId" AND target."TenantId" = @tenantId
+            ORDER BY e."OccurredAtUtc" DESC, CAST(e."Id" AS text) COLLATE "C" DESC
+            OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
+            """,
+        Query.GroupIntegrity => """
+            SELECT
+              (SELECT CAST(COUNT(*) AS integer) FROM "UserGroups" ug
+               WHERE ug."TenantId" = @tenantId AND ug."GroupId" = @groupId),
+              (SELECT CAST(COUNT(*) AS integer) FROM "GroupRoles" gr
+               WHERE gr."TenantId" = @tenantId AND gr."GroupId" = @groupId),
+              (SELECT CAST(COUNT(*) AS integer) FROM "UserGroups" ug
+               WHERE ug."TenantId" = @tenantId AND ug."GroupId" = @groupId
+                 AND EXISTS
+                   (SELECT 1 FROM "UserRoles" ur
+                    INNER JOIN "Roles" ownerRole
+                      ON ownerRole."Id" = ur."RoleId" AND ownerRole."TenantId" = @tenantId
+                    WHERE ur."TenantId" = @tenantId
+                      AND ur."UserId" = ug."UserId"
+                      AND ownerRole."NormalizedName" = 'OWNER')),
+              (SELECT CAST(COUNT(*) AS integer) FROM "UserGroups" ug
+               LEFT JOIN "Users" u
+                 ON u."Id" = ug."UserId" AND u."TenantId" = @tenantId
+               WHERE ug."TenantId" = @tenantId AND ug."GroupId" = @groupId
+                 AND (u."Id" IS NULL OR u."UserType" <> 2)),
+              (SELECT CAST(COUNT(*) AS integer) FROM "GroupRoles" gr
+               LEFT JOIN "Roles" r
+                 ON r."Id" = gr."RoleId" AND r."TenantId" = @tenantId
+               WHERE gr."TenantId" = @tenantId AND gr."GroupId" = @groupId
+                 AND (r."Id" IS NULL OR r."NormalizedName" = 'OWNER'
+                   OR r."Scope" <> 2)),
+              (SELECT CAST(COUNT(*) AS integer) FROM "UserGroups" ug
+               WHERE ug."TenantId" = @tenantId AND ug."GroupId" = @groupId
+                 AND NOT EXISTS
+                   (SELECT 1 FROM "TenantGroupMembershipAuditEntries" audit
+                    WHERE audit."TenantId" = ug."TenantId"
+                      AND audit."GroupId" = ug."GroupId"
+                      AND audit."TargetUserId" = ug."UserId"
+                      AND audit."Action" = 'grant')),
+              (SELECT CAST(COUNT(*) AS integer) FROM "GroupRoles" gr
+               WHERE gr."TenantId" = @tenantId AND gr."GroupId" = @groupId
+                 AND NOT EXISTS
+                   (SELECT 1 FROM "TenantGroupRoleAuditEntries" audit
+                    WHERE audit."TenantId" = gr."TenantId"
+                      AND audit."GroupId" = gr."GroupId"
+                      AND audit."RoleId" = gr."RoleId"
+                      AND audit."Action" = 'grant'));
+            """,
+        _ => throw new ArgumentOutOfRangeException(nameof(query))
+    };
+}
