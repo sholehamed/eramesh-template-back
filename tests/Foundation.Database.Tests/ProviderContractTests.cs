@@ -1122,6 +1122,28 @@ public sealed class ProviderContractTests
             var group = await TenantGroupLifecycleWriter.CreateAsync(current, db, new("Support", null));
             Assert.Equal(8, Convert.FromBase64String(role.Version).Length);
             Assert.Equal(8, Convert.FromBase64String(group.Version).Length);
+            var directory = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceGroupDto>>>(
+                await TenantWorkspace.GetGroups(current, db, new DefaultHttpContext())).Value!;
+            Assert.Equal(1, directory.TotalCount);
+            Assert.Null(Assert.Single(directory.Items).CanModify);
+            var detail = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceGroupDto>>>(
+                await TenantWorkspace.GetGroups(current, db, new DefaultHttpContext(), groupId: group.Id)).Value!;
+            Assert.Equal(1, detail.TotalCount);
+            Assert.Equal(group.Version, Assert.Single(detail.Items).Version);
+            Assert.True(detail.Items[0].CanModify == true);
+            var hiddenGroup = new Group(Guid.NewGuid()) { TenantId = other.Id, Name = "Foreign group", NormalizedName = "FOREIGN GROUP", IsActive = true };
+            setup.Groups.Add(hiddenGroup);
+            await setup.SaveChangesAsync();
+            var hidden = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceGroupDto>>>(
+                await TenantWorkspace.GetGroups(current, db, new DefaultHttpContext(), groupId: hiddenGroup.Id)).Value!;
+            Assert.Empty(hidden.Items);
+            Assert.Equal(0, hidden.TotalCount);
+            var scopedDirectory = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceGroupDto>>>(
+                await TenantWorkspace.GetGroups(current, db, new DefaultHttpContext())).Value!;
+            Assert.Equal(1, scopedDirectory.TotalCount);
+            Assert.Equal(group.Id, Assert.Single(scopedDirectory.Items).Id);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetGroups(current, db, new DefaultHttpContext(), groupId: Guid.Empty)).StatusCode);
             var originalRole = role.Version;
             var originalGroup = group.Version;
             role = await TenantRoleLifecycleWriter.UpdateAsync(current, db, role.Id, new("Scheduler updated", null, role.Version));
