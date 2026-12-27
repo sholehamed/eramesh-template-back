@@ -21,6 +21,7 @@ public record MenuGetByIdQuery : IQuery<MenuGetByIdDto>
 public record MenuGetByIdDto : MapFrom<Menu>
 {
     public Guid Id { get; init; }
+        public byte[] RowVersion { get; set; } = [];
     public Guid CategoryId { get; init; }
     public Guid? ParentId { get; init; }
     public bool IsActive { get; init; }

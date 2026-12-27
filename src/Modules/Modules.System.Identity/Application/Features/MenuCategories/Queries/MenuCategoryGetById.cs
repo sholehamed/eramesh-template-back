@@ -9,6 +9,7 @@ namespace Modules.System.Identity.Application.Features.MenuCategories.Queries
     public record MenuCategoryGetByIdDto : MapFrom<MenuCategory>
     {
         public Guid Id { get; init; }
+        public byte[] RowVersion { get; set; } = [];
         public required string Title { get; init; }
         public short Order { get; set; }
         public bool IsActive { get; set; }

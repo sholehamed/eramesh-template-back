@@ -1,12 +1,14 @@
 using Application.Shared.Abstractions.Messaging;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
+using Modules.System.Identity.Application.Features.Menus;
 
 namespace Modules.System.Identity.Application.Features.Menus.Commands;
 
 public record MenuUpdateCommand : ICommand
 {
     public Guid Id { get; set; }
+    public string? ExpectedVersion { get; set; }
     public Guid CategoryId { get; set; }
     public Guid? ParentId { get; set; }
     public bool IsActive { get; set; }
@@ -45,6 +47,7 @@ public sealed class MenuUpdateCommandHandler(IIdentityDbContext context)
         var menu = await context.Menus
             .FirstOrDefaultAsync(x => x.Id == command.Id, cancellationToken);
         Guard.Against.NotFound(command.Id, menu);
+        MenuWriteVersion.Check(menu.RowVersion, command.ExpectedVersion);
 
         if (menu.CategoryId != command.CategoryId)
             throw new FluentValidation.ValidationException("Moving a menu to another category is not supported.");

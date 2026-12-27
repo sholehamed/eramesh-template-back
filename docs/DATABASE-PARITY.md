@@ -252,3 +252,7 @@ The F06 follow-up adds provider-independent account-type filters to the existing
 ### Menu administration hierarchy
 
 Shared EF queries and a single SaveChanges for sibling ordering. Validate all IDs, scope and unchanged parent before any update; reject cyclic/cross-category edit and non-leaf delete. No migration or provider-specific SQL. ProviderContractTests includes actual SQL Server/PostgreSQL migrated database fixtures. Exact-head CI pending, no local runtime or deployed acceptance. Independent concurrent edits are not newly serialized; do not claim a concurrency guarantee.
+
+### Menu write version and category removal
+
+Existing eight-byte RowVersion projection is used unchanged with SQL Server rowversion and PostgreSQL xmin. New UI submits expectedVersion; stale snapshots rejected before mutation, EF concurrency exceptions mapped to 409. No schema changes. Nonempty category delete is rejected and FK remains final integrity boundary. Legacy absent expectedVersion remains compatible. Cross-row hierarchy serialization remains open; CI pending, local execution NOT RUN.
