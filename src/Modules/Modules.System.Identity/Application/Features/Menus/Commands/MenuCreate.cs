@@ -29,6 +29,9 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
             RuleFor(x => x.Order)
                 .GreaterThanOrEqualTo<MenuCreateCommand, short>(0);
 
+            RuleFor(x => x.Icon).MaximumLength(50);
+            RuleFor(x => x).Must(x => string.IsNullOrWhiteSpace(x.Route) || string.IsNullOrWhiteSpace(x.ExternalUrl))
+                .WithMessage("A menu cannot have both a route and an external URL.");
             RuleFor(x => x.CategoryId)
                 .NotEmpty();
         }
@@ -37,7 +40,14 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
     {
         public async Task<Guid> Handle(MenuCreateCommand command, CancellationToken cancellationToken)
         {
+            if (!await dbContext.MenuCategories.AnyAsync(x => x.Id == command.CategoryId, cancellationToken))
+                throw new FluentValidation.ValidationException("Unknown menu category.");
+            if (command.ParentId.HasValue &&
+                !await dbContext.Menus.AnyAsync(x => x.Id == command.ParentId && x.CategoryId == command.CategoryId, cancellationToken))
+                throw new FluentValidation.ValidationException("Menu parent must belong to the same category.");
+
             Menu entity = mapper.Map<Menu>(command);
+            entity.Icon = string.IsNullOrWhiteSpace(command.Icon) ? "menu" : command.Icon;
 
             await dbContext.Menus.AddAsync(entity, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);

@@ -4,6 +4,7 @@ using Modules.System.Identity.Domain.Entities;
 
 namespace Modules.System.Identity.Application.Features.Menus.Commands
 {
+    public sealed class MenuHasChildrenException() : Exception("Delete child menus first.") { }
     public record MenuDeleteCommand(Guid Id) : ICommand
     {
     }
@@ -13,6 +14,8 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
         {
             Menu? entity = await context.Menus.FirstOrDefaultAsync(x => x.Id == command.Id, cancellationToken);
             Guard.Against.NotFound(command.Id, entity);
+            if (await context.Menus.AnyAsync(x => x.ParentId == command.Id, cancellationToken))
+                throw new MenuHasChildrenException();
             context.Menus.Remove(entity);
             await context.SaveChangesAsync(cancellationToken);
         }

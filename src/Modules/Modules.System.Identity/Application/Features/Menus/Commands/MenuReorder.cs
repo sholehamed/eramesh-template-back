@@ -29,18 +29,23 @@ namespace Modules.System.Identity.Application.Features.Menus.Commands
                    .Where(x => x.CategoryId == command.CategoryId)
                    .ToListAsync(ct);
 
-            // ۲. اعمال تغییرات بر اساس لیست ارسالی از فرانت
-            foreach (var itemUpdate in command.Items)
+            if (command.CategoryId == Guid.Empty || command.Items is null ||
+                command.Items.Count == 0 || command.Items.Any(x => x is null || x.Id == Guid.Empty || x.Order < 0) ||
+                command.Items.Select(x => x.Id).Distinct().Count() != command.Items.Count)
+                throw new FluentValidation.ValidationException("Invalid menu reorder request.");
+
+            var byId = menus.ToDictionary(x => x.Id);
+            // Reorder only changes sibling order. Validate the entire batch before
+            // tracking any changes: a forged parent/id must not partially apply.
+            foreach (var item in command.Items)
             {
-                var menu = menus.FirstOrDefault(x => x.Id == itemUpdate.Id);
-                if (menu != null)
-                {
-                    menu.ParentId = itemUpdate.ParentId;
-                    menu.Order = itemUpdate.Order;
-                }
+                if (!byId.TryGetValue(item.Id, out var menu) || menu.ParentId != item.ParentId)
+                    throw new FluentValidation.ValidationException("Reorder cannot move a menu between parents or categories.");
             }
 
-            // ۳. ذخیره تغییرات به صورت یکپارچه (Bulk Update توسط ردیابی EF انجام می‌شود)
+            foreach (var item in command.Items)
+                byId[item.Id].Order = item.Order;
+
             await _context.SaveChangesAsync(ct);
         }
     }

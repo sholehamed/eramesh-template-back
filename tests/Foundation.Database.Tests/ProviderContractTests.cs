@@ -2089,6 +2089,87 @@ public sealed class ProviderContractTests
     }
 
     [Fact]
+    public async Task Menu_hierarchy_reorder_and_leaf_delete_are_provider_neutral()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var master = DefaultSeedData.CreateMasterTenant();
+        var actor = new User(Guid.NewGuid(), null, "menu.actor", "menu@example.test", "Test", "Menu", UserType.System)
+        {
+            IsActive = true, NormalizedUserName = "MENU.ACTOR", NormalizedEmail = "MENU@EXAMPLE.TEST",
+            PasswordHash = "fixture"
+        };
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(actor.Id, master.Id)));
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            db.Tenants.Add(master);
+            db.Users.Add(actor);
+            await db.SaveChangesAsync();
+
+            var category = new MenuCategory(Guid.NewGuid()) { Title = "Fixture", Order = 1, IsActive = true };
+            var other = new MenuCategory(Guid.NewGuid()) { Title = "Other", Order = 2, IsActive = true };
+            db.MenuCategories.AddRange(category, other);
+            var parent = new Menu(Guid.NewGuid()) { CategoryId = category.Id, Title = "Parent", Icon = "menu", Order = 1, IsActive = true };
+            var child = new Menu(Guid.NewGuid()) { CategoryId = category.Id, ParentId = parent.Id, Title = "Child", Icon = "menu", Order = 1, IsActive = true };
+            var sibling = new Menu(Guid.NewGuid()) { CategoryId = category.Id, ParentId = parent.Id, Title = "Sibling", Icon = "menu", Order = 2, IsActive = true };
+            var foreign = new Menu(Guid.NewGuid()) { CategoryId = other.Id, Title = "Foreign", Icon = "menu", Order = 1, IsActive = true };
+            db.Menus.AddRange(parent, child, sibling, foreign);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var reorder = new Modules.System.Identity.Application.Features.Menus.Commands.MenuReorderCommandHandler(db);
+            async Task Reject(Guid second, Guid? secondParent)
+            {
+                await Assert.ThrowsAsync<FluentValidation.ValidationException>(() => reorder.Handle(new()
+                {
+                    CategoryId = category.Id,
+                    Items = [
+                        new() { Id = child.Id, ParentId = parent.Id, Order = 9 },
+                        new() { Id = second, ParentId = secondParent, Order = 3 }
+                    ]
+                }, default));
+                Assert.Equal((short)1, (await db.Menus.AsNoTracking().SingleAsync(x => x.Id == child.Id)).Order);
+            }
+            await Reject(foreign.Id, null);
+            await Reject(sibling.Id, child.Id);
+            await Reject(child.Id, parent.Id);
+
+            await reorder.Handle(new()
+            {
+                CategoryId = category.Id,
+                Items = [new() { Id = child.Id, ParentId = parent.Id, Order = 2 },
+                    new() { Id = sibling.Id, ParentId = parent.Id, Order = 1 }]
+            }, default);
+            Assert.Equal((short)2, (await db.Menus.AsNoTracking().SingleAsync(x => x.Id == child.Id)).Order);
+
+            var update = new Modules.System.Identity.Application.Features.Menus.Commands.MenuUpdateCommandHandler(db);
+            await Assert.ThrowsAsync<FluentValidation.ValidationException>(() => update.Handle(new()
+            {
+                Id = parent.Id, CategoryId = category.Id, ParentId = child.Id, Title = "Cycle", Icon = "menu"
+            }, default));
+            await Assert.ThrowsAsync<FluentValidation.ValidationException>(() => update.Handle(new()
+            {
+                Id = child.Id, CategoryId = category.Id, ParentId = foreign.Id, Title = "Cross scope", Icon = "menu"
+            }, default));
+
+            var delete = new Modules.System.Identity.Application.Features.Menus.Commands.MenuDeleteCommandHandler(db);
+            await Assert.ThrowsAsync<Modules.System.Identity.Application.Features.Menus.Commands.MenuHasChildrenException>(() => delete.Handle(new(parent.Id), default));
+            Assert.True(await db.Menus.AnyAsync(x => x.Id == parent.Id));
+            await delete.Handle(new(child.Id), default);
+            Assert.False(await db.Menus.AnyAsync(x => x.Id == child.Id));
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [Fact]
     public async Task System_registry_reviewed_apply_and_crud_ui_projection_are_provider_neutral()
     {
         var database = CreateDisposableDatabase();
