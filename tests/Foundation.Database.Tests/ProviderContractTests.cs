@@ -2110,6 +2110,26 @@ public sealed class ProviderContractTests
             db.Users.Add(actor);
             await db.SaveChangesAsync();
 
+            var accountMapper = new AutoMapper.MapperConfiguration(cfg =>
+                cfg.CreateMap<User, Modules.System.Identity.Application.Features.Users.Queries.UserGetByIdDto>()
+                    .ForMember(x => x.Avatar, opt => opt.MapFrom(x => x.ImageId))).CreateMapper();
+            var accountDetails = new Modules.System.Identity.Application.Features.Users.Queries.UserGetByIdQueryHandler(accountMapper, db);
+            Assert.Equal(actor.Id, (await accountDetails.Handle(new(actor.Id, UserType.System), default)).Id);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => accountDetails.Handle(new(actor.Id, UserType.Tenant), default));
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => accountDetails.Handle(new(Guid.NewGuid(), UserType.System), default));
+
+            // The installation tenant is not mutable through generic tenant administration.
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                new Modules.System.Identity.Application.Features.Tenants.Commands.TenantChangeStateCommandHandler(db)
+                    .Handle(new(master.Id), default));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                new Modules.System.Identity.Application.Features.Tenants.Commands.TenantDeleteCommandHandler(db)
+                    .Handle(new(master.Id), default));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                new Modules.System.Identity.Application.Features.Tenants.Commands.TenantUpdateCommandHandler(db, null!)
+                    .Handle(new() { Id = master.Id, Name = "Changed", Slug = "changed", IsActive = false }, default));
+            Assert.True((await db.Tenants.AsNoTracking().SingleAsync(x => x.Id == master.Id)).IsActive);
+
             var registry = new FeatureRegistrySyncService(db, new Microsoft.AspNetCore.Routing.DefaultEndpointDataSource([]));
             var preview = await registry.PreviewAsync();
             Assert.True(preview.CanApply);

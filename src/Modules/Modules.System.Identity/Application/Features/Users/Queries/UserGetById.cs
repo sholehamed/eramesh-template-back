@@ -5,7 +5,7 @@ using Modules.System.Identity.Domain.Entities;
 
 namespace Modules.System.Identity.Application.Features.Users.Queries
 {
-    public record UserGetByIdQuery(Guid Id) : IQuery<UserGetByIdDto>
+    public record UserGetByIdQuery(Guid Id, UserType? AccountType = null) : IQuery<UserGetByIdDto>
     {
     }
 
@@ -30,9 +30,13 @@ namespace Modules.System.Identity.Application.Features.Users.Queries
         public async Task<UserGetByIdDto> Handle(UserGetByIdQuery request, CancellationToken cancellationToken)
         {
 
-            var res = await context.Users.AsNoTracking()
-                .Where(x => x.Id == request.Id)
-                .ProjectTo<UserGetByIdDto>(mapper.ConfigurationProvider).FirstOrDefaultAsync(cancellationToken) ?? throw new Exception("not found");
+            var query = context.Users.AsNoTracking().Where(x => x.Id == request.Id);
+            if (request.AccountType == UserType.System)
+                query = query.Where(x => x.UserType == UserType.System && x.TenantId == null);
+            else if (request.AccountType == UserType.Tenant)
+                query = query.Where(x => x.UserType == UserType.Tenant);
+            var res = await query
+                .ProjectTo<UserGetByIdDto>(mapper.ConfigurationProvider).FirstOrDefaultAsync(cancellationToken) ?? throw new KeyNotFoundException();
             return res;
         }
     }
