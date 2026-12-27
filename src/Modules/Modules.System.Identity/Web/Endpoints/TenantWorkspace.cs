@@ -643,7 +643,11 @@ public static class TenantWorkspace
         { return Results.Problem(statusCode: 409, title: "Tenant member already exists", detail: e.Message); }
         catch (DbUpdateException)
         { return Results.Problem(statusCode: 409, title: "Tenant member conflict"); }
+        catch (PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Concurrent Tenant member creation"); }
         catch (SqlException e) when (e.Number is 2601 or 2627 or 1205 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Concurrent Tenant member creation"); }
+        catch (Exception e) when (TenantFirstLoginWriter.IsSerializationAbort(e))
         { return Results.Problem(statusCode: 409, title: "Concurrent Tenant member creation"); }
     }
 
@@ -726,7 +730,11 @@ public static class TenantWorkspace
         catch (FirstLoginTargetException) { return Results.NotFound(); }
         catch (DbUpdateException)
         { return Results.Problem(statusCode: 409, title: "Temporary credential conflict"); }
+        catch (PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Temporary credential conflict"); }
         catch (SqlException e) when (e.Number is 1205 or 2601 or 2627 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Temporary credential conflict"); }
+        catch (Exception e) when (TenantFirstLoginWriter.IsSerializationAbort(e))
         { return Results.Problem(statusCode: 409, title: "Temporary credential conflict"); }
     }
 
