@@ -72,6 +72,10 @@ public static class TenantWorkspace
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members", GetMembers)
             .RequireAuthorization().Produces<DirectoryPage<WorkspaceMemberDto>>()
             .WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members/{{id:guid}}/profile", GetMemberProfile)
+            .RequireAuthorization().Produces<TenantMemberProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/members/{{id:guid}}/profile", UpdateMemberProfile)
+            .RequireAuthorization().Produces<TenantMemberProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members/audit", GetMemberAudit)
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/members", CreatePendingMember)
@@ -511,6 +515,7 @@ public static class TenantWorkspace
                 current, db, TenantWorkspacePermissionCatalog.RolesChangeState, ct),
             canAssignMemberRoles = await TenantMemberRoleAssignmentWriter.CanManageAsync(
                 current, db, ct),
+            canUpdateMembers = await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct),
             canCreateMembers = await TenantPendingMemberWriter.CanCreateAsync(current, db, ct),
             canInviteMembers = await TenantMemberInvitationWriter.CanInviteAsync(current, db, ct),
             canIssueTemporaryPassword = configuration.GetValue<bool>(
@@ -526,7 +531,10 @@ public static class TenantWorkspace
         public int? TotalCount { get; init; }
     }
     public sealed record WorkspaceMemberDto(
-        Guid Id, string UserName, string? Email, string? FirstName, string? LastName, bool IsActive);
+        Guid Id, string UserName, string? Email, string? FirstName, string? LastName, bool IsActive)
+    {
+        public bool CanUpdate { get; init; }
+    }
     public sealed record WorkspaceRoleDto(
         Guid Id, string Name, string? Description, bool IsActive, bool IsOwner, string Version)
     {
@@ -554,18 +562,55 @@ public static class TenantWorkspace
         var tenantId = current.ActiveTenantId!.Value;
         var query = db.Users.AsNoTracking()
             .Where(u => u.TenantId == tenantId && u.UserType == UserType.Tenant);
+        var canUpdate = await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
+        var eligible = TenantMemberProfileWriter.Eligible(db, tenantId, current.UserId!.Value);
         var totalCount = await query.CountAsync(ct);
         var rows = await query.OrderBy(u => u.UserName).ThenBy(u => u.Id)
             .Skip((page - 1) * DirectoryPageSize)
             .Take(DirectoryPageSize + 1)
             .Select(u => new WorkspaceMemberDto(
-                u.Id, u.UserName, u.Email, u.FirstName, u.LastName, u.IsActive))
+                u.Id, u.UserName, u.Email, u.FirstName, u.LastName, u.IsActive)
+                { CanUpdate = canUpdate && eligible.Any(e => e.Id == u.Id) })
             .ToListAsync(ct);
         return Results.Ok(new DirectoryPage<WorkspaceMemberDto>(
             rows.Take(DirectoryPageSize).ToArray(), page, rows.Count > DirectoryPageSize)
             { TotalCount = totalCount });
     }
 
+
+    public static async Task<IResult> GetMemberProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, Guid id, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var profile = await TenantMemberProfileWriter.ReadAsync(current, db, id, ct);
+            return profile is null ? Results.NotFound() : Results.Ok(profile);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+    }
+
+    public static async Task<IResult> UpdateMemberProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, Guid id, TenantMemberProfileWriter.UpdateRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var profile = await TenantMemberProfileWriter.UpdateAsync(current, db, id, request, ct);
+            return profile is null ? Results.NotFound() : Results.Ok(profile);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (TenantMemberProfileValidationException e)
+        { return Results.Problem(statusCode: 400, title: "Invalid member profile", detail: e.Message); }
+        catch (TenantMemberProfileConflictException)
+        { return Results.Problem(statusCode: 409, title: "Member changed; reload before saving"); }
+        catch (DbUpdateException)
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+    }
 
     /// <summary>
     /// Explain live Tenant PAGE/ACTION permission decisions for a specific
