@@ -523,7 +523,11 @@ public static class TenantWorkspace
     public sealed record WorkspaceMemberDto(
         Guid Id, string UserName, string? Email, string? FirstName, string? LastName, bool IsActive);
     public sealed record WorkspaceRoleDto(
-        Guid Id, string Name, string? Description, bool IsActive, bool IsOwner, string Version);
+        Guid Id, string Name, string? Description, bool IsActive, bool IsOwner, string Version)
+    {
+        [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public bool? CanModify { get; init; }
+    }
     public sealed record WorkspaceGroupDto(
         Guid Id, string Name, string? Description, bool IsActive, string Version = "");
     private const int DirectoryPageSize = 20;
@@ -899,17 +903,19 @@ public static class TenantWorkspace
 
     public static async Task<IResult> GetRoles(
         ITenantContext current, IdentityDbContext db, HttpContext http,
-        int page = 1, CancellationToken ct = default)
+        int page = 1, CancellationToken ct = default, Guid? roleId = null)
     {
         http.Response.Headers.CacheControl = "no-store";
         if (!await TenantWorkspacePermissionEvaluator.AllowsAsync(
                 current, db, TenantWorkspacePermissionCatalog.RolesRead, ct))
             return DeniedAfterAuthentication();
-        if (page < 1 || page > 1000) return Results.BadRequest();
+        if (page < 1 || page > 1000 || roleId == Guid.Empty) return Results.BadRequest();
 
         var tenantId = current.ActiveTenantId!.Value;
         var query = db.Roles.AsNoTracking()
             .Where(r => r.TenantId == tenantId && r.Scope != RoleScope.System);
+        if (roleId is Guid requestedId)
+            query = query.Where(r => r.Id == requestedId);
         var totalCount = await query.CountAsync(ct);
         var rows = await query.OrderBy(r => r.Name).ThenBy(r => r.Id)
             .Skip((page - 1) * DirectoryPageSize)
@@ -917,13 +923,24 @@ public static class TenantWorkspace
             .Select(r => new { r.Id, r.Name, r.Description, r.IsActive,
                 r.NormalizedName, r.RowVersion })
             .ToListAsync(ct);
-        return Results.Ok(new DirectoryPage<WorkspaceRoleDto>(
-            rows.Take(DirectoryPageSize)
+        var items = rows.Take(DirectoryPageSize)
                 .Select(r => new WorkspaceRoleDto(r.Id, r.Name, r.Description, r.IsActive,
                     r.NormalizedName == "OWNER", r.RowVersion is { Length: > 0 }
                         ? Convert.ToBase64String(r.RowVersion) : ""))
-                .ToArray(), page, rows.Count > DirectoryPageSize)
-            { TotalCount = totalCount });
+                .ToArray();
+        // Detail lookup uses the same scoped PAGE and bounded directory contract.
+        // Eligibility is advisory; the writer revalidates it transactionally.
+        if (roleId.HasValue && items.Length == 1)
+        {
+            var canWrite = await TenantRoleLifecycleWriter.CanWriteAsync(
+                current, db, TenantWorkspacePermissionCatalog.RolesUpdate, ct) ||
+                await TenantRoleLifecycleWriter.CanWriteAsync(
+                    current, db, TenantWorkspacePermissionCatalog.RolesChangeState, ct);
+            items[0] = items[0] with { CanModify = canWrite &&
+                await TenantRoleLifecycleWriter.CanModifyRoleAsync(current, db, items[0].Id, ct) };
+        }
+        return Results.Ok(new DirectoryPage<WorkspaceRoleDto>(
+            items, page, rows.Count > DirectoryPageSize) { TotalCount = totalCount });
     }
 
 
