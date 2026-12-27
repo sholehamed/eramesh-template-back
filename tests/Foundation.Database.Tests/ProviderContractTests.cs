@@ -1140,8 +1140,31 @@ public sealed class ProviderContractTests
                 Assert.Equal(DateTimeKind.Utc, recorded.CreatedAt.Kind);
 
             var code = TenantWorkspacePermissionCatalog.MembersRead;
+            var matrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.TenantRolePermissionMatrix>>(
+                await TenantWorkspace.GetRolePermissions(current, db, new DefaultHttpContext(), role.Id, default)).Value!;
+            Assert.True(matrix.CanEdit);
+            Assert.Equal(role.Version, matrix.Version);
+            Assert.All(matrix.Permissions, item => Assert.True(item.Registered));
+            var ownerMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.TenantRolePermissionMatrix>>(
+                await TenantWorkspace.GetRolePermissions(current, db, new DefaultHttpContext(), ownerRole.Id, default)).Value!;
+            Assert.False(ownerMatrix.CanEdit);
+            // An unrelated inactive UI definition must block full replacement, not just its checkbox.
+            var registryUi = await setup.UiResources.SingleAsync(x => x.Key == "tenant.workspace.groups");
+            registryUi.IsActive = false;
+            await setup.SaveChangesAsync();
+            var incomplete = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.TenantRolePermissionMatrix>>(
+                await TenantWorkspace.GetRolePermissions(current, db, new DefaultHttpContext(), role.Id, default)).Value!;
+            Assert.False(incomplete.CanEdit);
+            await Assert.ThrowsAsync<TenantRoleGrantConflictException>(() =>
+                TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(role.Version, [code]), default, scope));
+            registryUi.IsActive = true;
+            await setup.SaveChangesAsync();
             var grantVersion = await TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(role.Version, [code]), default, scope);
             Assert.NotEqual(role.Version, grantVersion);
+            var updatedMatrix = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.TenantRolePermissionMatrix>>(
+                await TenantWorkspace.GetRolePermissions(current, db, new DefaultHttpContext(), role.Id, default)).Value!;
+            Assert.Equal(grantVersion, updatedMatrix.Version);
+            Assert.Equal(code, Assert.Single(updatedMatrix.Permissions.Where(item => item.Granted)).Code);
             Assert.Equal(grantVersion, await TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(grantVersion, [code]), default, scope));
             await Assert.ThrowsAsync<TenantRoleGrantConflictException>(() =>
                 TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(role.Version, []), default, scope));
