@@ -27,6 +27,8 @@ public class Admins : EndpointGroupBase
             .MapDelete(UserDelete, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.DELETE", "admins", "ADMINS.DELETE", "UserDelete"))
             .MapPatch(UserChangeState, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.CHANGE-STATE", "admins", "ADMINS.CHANGE-STATE", "UserChangeState"))
             .MapPatch(UserChangeLockState, "{id}/changeLock", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.CHANGE-LOCK", "admins", "ADMINS.CHANGE-LOCK", "UserChangeLockState"))
+            .MapGet(GetPlatformUserRoles, "{id:guid}/roles", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.ROLE-LIST", "admins", "ADMINS.ASSIGN-ROLE", "Read direct System roles"))
+            .MapGet(GetPlatformUserPermissions, "{id:guid}/permissions", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.PERMISSION-LIST", "admins", "ADMINS.ASSIGN-PERMISSION", "Read direct System permissions"))
             .MapPut(GrantPlatformUserRole, "{id:guid}/roles/{roleId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.GRANT-ROLE", "admins", "ADMINS.ASSIGN-ROLE", "GrantPlatformUserRole"))
             .MapDelete(RevokePlatformUserRole, "{id:guid}/roles/{roleId:guid}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.REVOKE-ROLE", "admins", "ADMINS.ASSIGN-ROLE", "RevokePlatformUserRole"))
             .MapPut(AllowPlatformUserPermission, "{id:guid}/permissions/{permissionId:guid}/allow", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.ALLOW-PERMISSION", "admins", "ADMINS.ASSIGN-PERMISSION", "AllowPlatformUserPermission"))
@@ -157,6 +159,26 @@ public class Admins : EndpointGroupBase
 
     // Both routes inherit SystemAdministrator and the service independently
     // revalidates the live actor/target state before changing a grant.
+    public async Task<IResult> GetPlatformUserRoles(HttpContext http, IdentityDbContext db,
+        AuthorizedPlatformMasterWrite gateway, Guid id, int pageNumber, int pageSize,
+        string? search, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try { return Results.Ok(await PlatformUserGrantReader.RolesAsync(db, gateway, http.User, id, pageNumber, pageSize, search, ct)); }
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (ArgumentOutOfRangeException) { return Results.BadRequest(); }
+    }
+
+    public async Task<IResult> GetPlatformUserPermissions(HttpContext http, IdentityDbContext db,
+        AuthorizedPlatformMasterWrite gateway, Guid id, int pageNumber, int pageSize,
+        string? search, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try { return Results.Ok(await PlatformUserGrantReader.PermissionsAsync(db, gateway, http.User, id, pageNumber, pageSize, search, ct)); }
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (ArgumentOutOfRangeException) { return Results.BadRequest(); }
+    }
+
     public async Task<Results<NoContent, ForbidHttpResult>> GrantPlatformUserRole(
         PlatformUserRoleWriteService grants, HttpContext http, Guid id,
         Guid roleId, CancellationToken cancellationToken)

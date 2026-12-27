@@ -33,12 +33,15 @@ public static class PlatformPermissionCatalog
 
     // Definitions backing System authorization must be immutable through the
     // administrative CRUD surface. This also reserves future Role/Permission keys.
+    internal const string ReservedRolePrefix = "ROLES.";
+    internal const string ReservedPermissionPrefix = "PERMISSIONS.";
+
     public static bool IsReservedCode(string? code)
     {
         var key = code?.Trim().ToUpperInvariant();
         return key is not null &&
-            (key.StartsWith("ROLES.", StringComparison.Ordinal) ||
-             key.StartsWith("PERMISSIONS.", StringComparison.Ordinal));
+            (key.StartsWith(ReservedRolePrefix, StringComparison.Ordinal) ||
+             key.StartsWith(ReservedPermissionPrefix, StringComparison.Ordinal));
     }
 }
 

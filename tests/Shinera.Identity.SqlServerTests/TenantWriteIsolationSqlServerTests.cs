@@ -951,7 +951,7 @@ public sealed class TenantWriteIsolationSqlServerTests
                 PasswordHash = "test-only", SecurityStamp = "test-only"
             };
             var superAdmin = new Role(masterId, "superadmin", "Bootstrap role");
-            var operatorRole = new Role(masterId, "operator", "Nonprivileged role");
+            var operatorRole = new Role(masterId, "operator", "Nonprivileged role") { Scope = RoleScope.System };
             var foreignRole = new Role(foreign.Id, "foreign-role", "Foreign role");
             var adminMembership = new UserRole(masterId, admin.Id, superAdmin.Id);
             setup.AddRange(master, foreign, admin, systemUser, tenantUser,

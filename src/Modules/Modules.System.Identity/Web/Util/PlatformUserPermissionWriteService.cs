@@ -58,11 +58,7 @@ public sealed class PlatformUserPermissionWriteService(
 
             // A privileged subject cannot have its effective authorization
             // adjusted by a routine user-permission override.
-            var privilegedTarget = await database.UserRoles.AsNoTracking()
-                .AnyAsync(x => x.UserId == targetUserId &&
-                    x.TenantId == masterId && x.Role.TenantId == masterId &&
-                    x.Role.NormalizedName == "SUPERADMIN", cancellationToken);
-            if (privilegedTarget)
+            if (await PlatformUserGrantReader.IsReservedSubjectAsync(database, targetUserId, cancellationToken))
                 throw new UnauthorizedAccessException(
                     "SuperAdmin permission overrides require reviewed bootstrap.");
 
