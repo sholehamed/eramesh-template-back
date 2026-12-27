@@ -459,6 +459,9 @@ public static class TenantWorkspace
                 or TenantWorkspacePermissionCatalog.MembersIssueTempPassword)
                 allowed = allowed && await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(
                     current, db, ct);
+            // New name-maintenance ACTION must reflect the complete live writer gate.
+            if (definition.Key == TenantWorkspacePermissionCatalog.MembersUpdate)
+                allowed = allowed && await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }
