@@ -24,7 +24,10 @@ public static class TenantGroupRoleAssignmentWriter
     public sealed record RoleItem(Guid Id, string Name, bool IsActive, bool Assigned);
     public sealed record RolesPage(
         Guid GroupId, string GroupName, string Version, bool GroupIsActive,
-        bool CanEdit, IReadOnlyList<RoleItem> Items, int Page, bool HasNext);
+        bool CanEdit, IReadOnlyList<RoleItem> Items, int Page, bool HasNext)
+    {
+        public int TotalCount { get; init; }
+    }
 
     public static async Task<bool> CanManageAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
@@ -115,10 +118,11 @@ public static class TenantGroupRoleAssignmentWriter
         if (group is null) return null;
 
         // Page over ordinary roles, not an incomplete whole-Group replacement.
-        var roles = await db.Roles.AsNoTracking()
+        var query = db.Roles.AsNoTracking()
             .Where(r => r.TenantId == tenantId &&
-                r.Scope == RoleScope.Tenant && r.NormalizedName != "OWNER")
-            .OrderBy(r => r.Name).ThenBy(r => r.Id)
+                r.Scope == RoleScope.Tenant && r.NormalizedName != "OWNER");
+        var totalCount = await query.CountAsync(ct);
+        var roles = await query.OrderBy(r => r.Name).ThenBy(r => r.Id)
             .Skip((page - 1) * 20).Take(21)
             .Select(r => new RoleItem(r.Id, r.Name, r.IsActive,
                 db.GroupRoles.Any(gr =>
@@ -130,7 +134,7 @@ public static class TenantGroupRoleAssignmentWriter
             Convert.ToBase64String(group.RowVersion ?? []), group.IsActive,
             await CanManageAsync(current, db, ct) &&
                 await EligibleGroupAsync(current, db, groupId, ct),
-            roles.Take(20).ToArray(), page, roles.Count > 20);
+            roles.Take(20).ToArray(), page, roles.Count > 20) { TotalCount = totalCount };
     }
 
     public static async Task<string> ChangeAsync(
