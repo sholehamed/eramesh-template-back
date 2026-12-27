@@ -1736,13 +1736,27 @@ public sealed class ProviderContractTests
             Assert.Equal(2, actions.Count(x => x == "temp_verified"));
             Assert.Equal(1, actions.Count(x => x == "temp_activated"));
 
+            // Once activated, a subsequently suspended account is not a new
+            // pending identity. Initial-password issuance must not be a reset.
+            await connection.ExecuteAsync(
+                $"UPDATE {Q("Users")} SET {Q("IsActive")}=@active WHERE {Q("Id")}=@target",
+                new { active = false, target = account.Id });
+            await Assert.ThrowsAsync<SystemFirstLoginTargetException>(() =>
+                SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, account.Id, true));
+            Assert.Equal(3, await connection.QuerySingleAsync<int>(
+                $"SELECT CAST(COUNT(*) AS int) FROM {ledger} WHERE {where} AND {Q("Action")}='temp_issued'", args));
+
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
             var rollbackIssued = await SystemFirstLoginWriter.IssueAsync(db, gateway, hasher, actor, rollback.Id, true);
             SystemFirstLoginWriter.StartResult rollbackProof;
             await using (var anonymous = new IdentityDbContext(options.Options, new TenantContext()))
                 rollbackProof = await SystemFirstLoginWriter.StartAsync(anonymous, hasher, new(rollback.UserName, rollbackIssued.TemporaryPassword));
-            await connection.ExecuteAsync($"DROP TABLE {ledger}");
+            // Keep the ledger readable for eligibility checks, but reject the
+            // final append to exercise rollback after the User/proof writes.
+            await connection.ExecuteAsync(database.Provider == DatabaseProvider.PostgreSql
+                ? $"ALTER TABLE {ledger} ADD CONSTRAINT ck_test_no_activation CHECK ({Q("Action")} <> 'temp_activated') NOT VALID"
+                : $"ALTER TABLE {ledger} WITH NOCHECK ADD CONSTRAINT ck_test_no_activation CHECK ({Q("Action")} <> 'temp_activated')");
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Complete(new(rollbackProof.Challenge, password)));
             Assert.False((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == rollback.Id)).IsActive);
             foreach (var table in new[] { credentials, challenges })

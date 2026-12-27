@@ -131,7 +131,8 @@ public static class SystemFirstLoginWriter
             var target = await db.Users.AsNoTracking().SingleOrDefaultAsync(u =>
                 u.Id == targetId && u.UserType == UserType.System &&
                 u.TenantId == null && !u.IsActive, ct);
-            if (target is null || await HasAnyGrantsAsync(db, targetId, ct))
+            if (target is null || await HasAnyGrantsAsync(db, targetId, ct) ||
+                await SystemAccountFirstLoginSql.HasActivatedAsync(db, targetId, ct))
                 throw new SystemFirstLoginTargetException();
 
             var now = DateTime.UtcNow;
@@ -197,7 +198,8 @@ public static class SystemFirstLoginWriter
                 var user = await db.Users.SingleOrDefaultAsync(u =>
                     u.UserType == UserType.System && u.TenantId == null &&
                     u.NormalizedUserName == normalized && !u.IsActive, ct);
-                if (user is null || await HasAnyGrantsAsync(db, user.Id, ct))
+                if (user is null || await HasAnyGrantsAsync(db, user.Id, ct) ||
+                    await SystemAccountFirstLoginSql.HasActivatedAsync(db, user.Id, ct))
                     return (StartResult?)null;
 
                 var credential = await SystemAccountFirstLoginSql.LockCurrentCredentialAsync(db, user.Id, ct);
@@ -266,6 +268,7 @@ public static class SystemFirstLoginWriter
                     u.Id == challenge.TargetUserId && u.TenantId == null &&
                     u.UserType == UserType.System && !u.IsActive, ct);
                 if (user is null || await HasAnyGrantsAsync(db, user.Id, ct) ||
+                    await SystemAccountFirstLoginSql.HasActivatedAsync(db, user.Id, ct) ||
                     !await db.Tenants.AsNoTracking().AnyAsync(t =>
                         t.Id == DefaultSeedData.MasterTenant.Id && t.IsActive, ct))
                     throw new SystemFirstLoginValidationException();
