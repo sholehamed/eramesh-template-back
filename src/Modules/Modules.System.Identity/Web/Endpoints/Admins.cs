@@ -20,6 +20,8 @@ public class Admins : EndpointGroupBase
         app.MapGroup(this).RequireAuthorization("SystemAdministrator")
 
             .MapGet(GetGrantAudit, "grant-audit", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.GRANT-AUDIT", "admins", "ADMINS.AUDIT-READ", "Read platform grant audit"))
+            .MapGet(GetLifecycleAudit, "lifecycle-audit", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.LIFECYCLE-AUDIT", "admins", "ADMINS.AUDIT-READ", "Read System account lifecycle audit"))
+            .MapGet(GetDenialAudit, "denial-audit", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.DENIAL-AUDIT", "admins", "ADMINS.AUDIT-READ", "Read platform denied access audit"))
             .MapPost(AdminPagedList, "pagedList", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.PAGED", "admins", "ADMINS.READ", "AdminPagedList"))
             .MapGet(UserGetById, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.DETAIL", "admins", "ADMINS.READ", "UserGetById"))
             .MapGet(IsUsernameTaken, "isUserNameTaken", configure: e => e.WithFeatureEndpoint("SYSTEM.ADMINS.USERNAME-CHECK", "admins", "ADMINS.READ", "IsUsernameTaken"))
@@ -166,6 +168,26 @@ public class Admins : EndpointGroupBase
     {
         http.Response.Headers.CacheControl = "no-store";
         try { return TypedResults.Ok(await PlatformGrantAuditReader.ReadAsync(db, gateway, http.User, pageNumber, pageSize, search, ct)); }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+        catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
+    }
+
+    public async Task<Results<Ok<PagedList<PlatformGrantAuditReader.LifecycleEntry>>, ForbidHttpResult, BadRequest>> GetLifecycleAudit(
+        HttpContext http, IdentityDbContext db, AuthorizedPlatformMasterWrite gateway,
+        int pageNumber, int pageSize, string? search, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try { return TypedResults.Ok(await PlatformGrantAuditReader.ReadLifecycleAsync(db, gateway, http.User, pageNumber, pageSize, search, ct)); }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+        catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
+    }
+
+    public async Task<Results<Ok<PagedList<PlatformGrantAuditReader.DenialEntry>>, ForbidHttpResult, BadRequest>> GetDenialAudit(
+        HttpContext http, IdentityDbContext db, AuthorizedPlatformMasterWrite gateway,
+        int pageNumber, int pageSize, string? search, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try { return TypedResults.Ok(await PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, http.User, pageNumber, pageSize, search, ct)); }
         catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
         catch (ArgumentOutOfRangeException) { return TypedResults.BadRequest(); }
     }

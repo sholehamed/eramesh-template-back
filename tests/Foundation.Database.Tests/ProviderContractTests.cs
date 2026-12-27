@@ -1965,6 +1965,52 @@ public sealed class ProviderContractTests
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 PlatformGrantAuditReader.ReadAsync(db, gateway, new ClaimsPrincipal(), 1, 10, null));
 
+            // Read the actual committed lifecycle rows, preserving null state and UTC.
+            var lifecyclePage = await PlatformGrantAuditReader.ReadLifecycleAsync(db, gateway, actor, 1, 100, account.Id.ToString());
+            Assert.NotEmpty(lifecyclePage.Data);
+            Assert.All(lifecyclePage.Data, x => Assert.Equal(account.Id, x.TargetUserId));
+            Assert.Contains(lifecyclePage.Data, x => x.Action == "temp_activated");
+            Assert.Contains(lifecyclePage.Data, x => x.Action == "suspended" && x.PreviousIsActive == true && x.CurrentIsActive == false);
+            Assert.Single((await PlatformGrantAuditReader.ReadLifecycleAsync(db, gateway, actor, 1, 10, "profile_updated")).Data);
+            Assert.Empty((await PlatformGrantAuditReader.ReadLifecycleAsync(db, gateway, actor, 1, 10, foreign.Id.ToString())).Data);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformGrantAuditReader.ReadLifecycleAsync(db, gateway, new ClaimsPrincipal(), 1, 10, null));
+
+            // Record two denials through the real independent writer.
+            const string denialRoute = "/api/System/Admins/{id}";
+            DefaultHttpContext DeniedRequest(bool authenticated)
+            {
+                var http = new DefaultHttpContext();
+                http.Request.Method = "GET";
+                http.Request.Path = "/api/System/Admins/private-value";
+                http.Request.QueryString = new QueryString("?private=not-stored");
+                http.SetEndpoint(new Microsoft.AspNetCore.Routing.RouteEndpoint(
+                    _ => Task.CompletedTask,
+                    Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse(denialRoute), 0,
+                    EndpointMetadataCollection.Empty, "Fixture"));
+                if (authenticated) http.User = actor;
+                return http;
+            }
+            using var denialFactory = database.CreateConnection();
+            var denialWriter = new PlatformAccessDenialAudit(denialFactory);
+            await denialWriter.RecordAsync(DeniedRequest(false), true, default);
+            await denialWriter.RecordAsync(DeniedRequest(true), false, default);
+            var denialLedger = Q("PlatformAccessDenialAuditEntries");
+            await connection.ExecuteAsync(
+                $"INSERT INTO {denialLedger} ({Q("Id")}, {Q("TenantId")}, {Q("HttpMethod")}, {Q("RouteTemplate")}, {Q("Outcome")}) VALUES (@id,@tenant,'GET',@route,'forbidden')",
+                new { id = Guid.NewGuid(), tenant = other.Id, route = denialRoute });
+            var denialPage = await PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, actor, 1, 10, "admins");
+            Assert.Equal(2, denialPage.TotalCount);
+            Assert.All(denialPage.Data, x => Assert.Equal(denialRoute, x.RouteTemplate));
+            Assert.Contains(denialPage.Data, x => x.Outcome == "challenge" && x.ActorUserId == null);
+            Assert.Contains(denialPage.Data, x => x.Outcome == "forbidden" && x.ActorUserId == admin.Id);
+            Assert.Single((await PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, actor, 1, 10, admin.Id.ToString())).Data);
+            Assert.Empty((await PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, actor, 1, 10, "private-value")).Data);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, actor, 1, 101, null));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, new ClaimsPrincipal(), 1, 10, null));
+
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
             Assert.False(Assert.Single((await PlatformGroupMemberCatalog.ReadAsync(db, gateway, actor, group.Id, 1, 10, rollback.UserName)).Data).CanAssign);

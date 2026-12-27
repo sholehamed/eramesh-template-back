@@ -105,51 +105,52 @@ internal static class IdentityAuditSql
     }
 
     // Only fixed SQL fragments; the term and subject are always typed parameters.
+    internal enum PlatformLedger { Grant, Lifecycle, Denial }
+
     public static DbCommand PlatformGrantReadCommand(IdentityDbContext db, Guid master,
-        string term, Guid? subject, bool countOnly, int skip, int take)
+        string term, Guid? subject, bool countOnly, int skip, int take) =>
+        PlatformHistoryReadCommand(db, PlatformLedger.Grant, master, term, subject, countOnly, skip, take);
+
+    // Every identifier and expression below comes from the fixed ledger enum.
+    // Lifecycle is a dedicated System-only ledger with no TenantId column.
+    // Retain historic rows even if the account no longer exists.
+    public static DbCommand PlatformHistoryReadCommand(IdentityDbContext db, PlatformLedger ledger,
+        Guid master, string term, Guid? subject, bool countOnly, int skip, int take)
     {
         if (!Supports(db)) throw new NotSupportedException("Unsupported Identity audit provider.");
+        var pg = db.Database.IsNpgsql();
+        string Q(string name) => pg ? $"\"{name}\"" : $"[{name}]";
+        string Contains(string name) => pg
+            ? $"strpos(lower({Q(name)}), @term) > 0"
+            : $"CHARINDEX(@term, LOWER({Q(name)}) COLLATE Latin1_General_100_BIN2) > 0";
+        var (table, columns, references, searchable) = ledger switch
+        {
+            PlatformLedger.Grant => ("PlatformGrantAuditEntries",
+                new[] { "Id", "ActorUserId", "Kind", "TargetId", "RelatedId", "Action", "PreviousGrant", "CurrentGrant", "OccurredAtUtc" },
+                new[] { "Id", "ActorUserId", "TargetId", "RelatedId" }, new[] { "Kind", "Action" }),
+            PlatformLedger.Lifecycle => ("SystemAccountLifecycleAuditEntries",
+                new[] { "Id", "ActorUserId", "TargetUserId", "Action", "OccurredAtUtc", "PreviousIsActive", "CurrentIsActive", "PreviousIsLockedOut", "CurrentIsLockedOut" },
+                new[] { "Id", "ActorUserId", "TargetUserId" }, new[] { "Action" }),
+            PlatformLedger.Denial => ("PlatformAccessDenialAuditEntries",
+                new[] { "Id", "ActorUserId", "HttpMethod", "RouteTemplate", "Outcome", "OccurredAtUtc" },
+                new[] { "Id", "ActorUserId" }, new[] { "HttpMethod", "RouteTemplate", "Outcome" }),
+            _ => throw new ArgumentOutOfRangeException(nameof(ledger))
+        };
         var cmd = db.Database.GetDbConnection().CreateCommand();
         cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction()
-            ?? throw new InvalidOperationException("Grant audit read requires the caller transaction.");
-        if (db.Database.IsNpgsql())
-        {
-            cmd.CommandText = (countOnly ? "SELECT COUNT(*)" : """
-                SELECT "Id", "ActorUserId", "Kind", "TargetId", "RelatedId", "Action",
-                       "PreviousGrant", "CurrentGrant", "OccurredAtUtc"
-                """) + """
-
-                FROM "PlatformGrantAuditEntries"
-                WHERE "TenantId" = @master AND
-                  (@term = '' OR (@subject IS NOT NULL AND
-                    ("Id" = @subject OR "ActorUserId" = @subject OR "TargetId" = @subject OR "RelatedId" = @subject))
-                    OR (@subject IS NULL AND (strpos(lower("Kind"), @term) > 0 OR strpos(lower("Action"), @term) > 0)))
-                """ + (countOnly ? "" : """
-
-                ORDER BY "OccurredAtUtc" DESC, CAST("Id" AS text) COLLATE "C" DESC
-                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY
-                """);
-        }
-        else
-        {
-            cmd.CommandText = (countOnly ? "SELECT COUNT_BIG(*)" : """
-                SELECT [Id], [ActorUserId], [Kind], [TargetId], [RelatedId], [Action],
-                       [PreviousGrant], [CurrentGrant], [OccurredAtUtc]
-                """) + """
-
-                FROM [dbo].[PlatformGrantAuditEntries]
-                WHERE [TenantId] = @master AND
-                  (@term = N'' OR (@subject IS NOT NULL AND
-                    ([Id] = @subject OR [ActorUserId] = @subject OR [TargetId] = @subject OR [RelatedId] = @subject))
-                    OR (@subject IS NULL AND (CHARINDEX(@term, LOWER([Kind]) COLLATE Latin1_General_100_BIN2) > 0
-                      OR CHARINDEX(@term, LOWER([Action]) COLLATE Latin1_General_100_BIN2) > 0)))
-                """ + (countOnly ? "" : """
-
-                ORDER BY [OccurredAtUtc] DESC, LOWER(CONVERT(char(36), [Id])) COLLATE Latin1_General_100_BIN2 DESC
-                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY
-                """);
-        }
-        ProviderDbCommand.AddParameter(cmd, "@master", DbType.Guid, master);
+            ?? throw new InvalidOperationException("Platform audit read requires the caller transaction.");
+        var select = countOnly ? (pg ? "COUNT(*)" : "COUNT_BIG(*)") : string.Join(", ", columns.Select(Q));
+        var from = pg ? Q(table) : "[dbo]." + Q(table);
+        var scope = ledger == PlatformLedger.Lifecycle ? "" : Q("TenantId") + " = @master AND ";
+        var ids = string.Join(" OR ", references.Select(x => Q(x) + " = @subject"));
+        var terms = string.Join(" OR ", searchable.Select(Contains));
+        cmd.CommandText = $"SELECT {select} FROM {from} WHERE {scope}(@term = '' OR (@subject IS NOT NULL AND ({ids})) OR (@subject IS NULL AND ({terms})))";
+        if (!countOnly)
+            cmd.CommandText += pg
+                ? " ORDER BY \"OccurredAtUtc\" DESC, CAST(\"Id\" AS text) COLLATE \"C\" DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+                : " ORDER BY [OccurredAtUtc] DESC, LOWER(CONVERT(char(36), [Id])) COLLATE Latin1_General_100_BIN2 DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY";
+        if (ledger != PlatformLedger.Lifecycle)
+            ProviderDbCommand.AddParameter(cmd, "@master", DbType.Guid, master);
         ProviderDbCommand.AddParameter(cmd, "@term", DbType.String, term, 100);
         ProviderDbCommand.AddParameter(cmd, "@subject", DbType.Guid, (object?)subject ?? DBNull.Value);
         if (!countOnly)
