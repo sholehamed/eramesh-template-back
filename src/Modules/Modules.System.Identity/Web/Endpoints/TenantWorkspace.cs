@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.SqlClient;
+using Npgsql;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Application.Abstractions;
@@ -567,7 +569,7 @@ public static class TenantWorkspace
                 current, db, TenantWorkspacePermissionCatalog.MembersRead, ct) ||
             !await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct))
             return DeniedAfterAuthentication();
-        if (!db.Database.IsSqlServer())
+        if (!TenantSecuritySql.Supports(db))
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
         var audit = await TenantMemberAuditReader.ReadAsync(
@@ -603,6 +605,10 @@ public static class TenantWorkspace
         catch (DbUpdateException)
         {
             return Results.Problem(statusCode: 409, title: "Tenant member conflict");
+        }
+        catch (PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+        {
+            return Results.Problem(statusCode: 409, title: "Concurrent Tenant member creation");
         }
         catch (SqlException e) when (e.Number is 2601 or 2627 or 1205 or 3960)
         {
@@ -660,6 +666,8 @@ public static class TenantWorkspace
         { return Results.Problem(statusCode: 503, title: "Invitation delivery unavailable"); }
         catch (DbUpdateException)
         { return Results.Problem(statusCode: 409, title: "Tenant invitation conflict"); }
+        catch (PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Tenant invitation conflict"); }
         catch (SqlException e) when (e.Number is 1205 or 2601 or 2627 or 3960)
         { return Results.Problem(statusCode: 409, title: "Tenant invitation conflict"); }
     }
@@ -689,6 +697,10 @@ public static class TenantWorkspace
         { return Results.Problem(statusCode: 400, title: "Invalid or expired invitation"); }
         catch (DbUpdateException)
         { return Results.Problem(statusCode: 409, title: "Account activation unavailable"); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Problem(statusCode: 400, title: "Invalid or expired invitation"); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Problem(statusCode: 400, title: "Invalid or expired invitation"); }
     }
 
     // A separate feature toggle, explicit registered ACTION and live Owner
@@ -1127,7 +1139,7 @@ public static class TenantWorkspace
                 current, db, TenantWorkspacePermissionCatalog.RolesRead, ct) ||
             !await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct))
             return DeniedAfterAuthentication();
-        if (!db.Database.IsSqlServer())
+        if (!TenantSecuritySql.Supports(db))
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         var group = await db.Groups.AsNoTracking()
             .Where(g => g.TenantId == tenantId && g.Id == id)
