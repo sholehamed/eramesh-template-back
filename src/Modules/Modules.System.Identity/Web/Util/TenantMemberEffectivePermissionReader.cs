@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -31,7 +32,7 @@ public static class TenantMemberEffectivePermissionReader
     public static async Task<bool> CanReadAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
             !current.ReadableTenantIds.Contains(tenantId) ||
