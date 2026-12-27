@@ -234,3 +234,6 @@ Existing SQL-owned ledger; fixed SQL Server / PostgreSQL count and bounded page 
 
 ### F06.02 — Additional System audit ledgers
 Existing SystemAccountLifecycleAuditEntries and PlatformAccessDenialAuditEntries; reuse typed SQL Server/PostgreSQL paging/count transaction and fixed allowlisted ledger metadata. Explicit Master scope on denial/grant; dedicated System-only lifecycle ledger has no TenantId. Preserve historical IDs and nullable state/actor fields, no raw request or credential data. Shared actual provider tests cover existing writer output and synthetic foreign denial exclusion; no DDL or dependency change. Pending CI and live E2E.
+
+### F06.02 System role editor
+Both-provider ProviderContractTests verify the same EF tree including standalone active permissions, Master/System scope, transactional expected set comparison, no-op and grant/revoke audit. No provider-specific SQL or migrations added. Previous #30 PostgreSQL and SQL Server jobs succeeded in run 52109455421; this slice awaits its own CI. Test on real provider containers via existing CI matrix; no deployed evidence.

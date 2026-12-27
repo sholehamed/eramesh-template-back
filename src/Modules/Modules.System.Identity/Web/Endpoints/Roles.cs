@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Infrastructure.Persistence;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 ﻿using Microsoft.AspNetCore.Routing;
 using Modules.System.Identity.Application.Features.Roles.Commands;
 using Modules.System.Identity.Application.Features.Roles.Queries;
@@ -60,23 +61,38 @@ public class Roles : EndpointGroupBase
                 .MapPut(UpdateRolePermissions, "{roleId:guid}/permissions", configure: requireAssignments)
         ;
     }
-    public async Task<Results<NoContent, NotFound, BadRequest, ForbidHttpResult>> UpdateRolePermissions(IDispatcher sender, PlatformRoleWriteExecutor write, HttpContext http, Guid roleId, UpdateRolePermissionsCommand command)
+    public async Task<Results<NoContent, NotFound, BadRequest, ForbidHttpResult, Conflict>> UpdateRolePermissions(IDispatcher sender, PlatformRoleWriteExecutor write, HttpContext http, Guid roleId, UpdateRolePermissionsCommand command)
     {
+        if (command.PermissionIds is null || command.PermissionIds.Any(x => x == Guid.Empty) ||
+            command.PermissionIds.Distinct().Count() != command.PermissionIds.Count ||
+            (command.ExpectedCurrentPermissionIds is not null &&
+                (command.ExpectedCurrentPermissionIds.Any(x => x == Guid.Empty) ||
+                 command.ExpectedCurrentPermissionIds.Distinct().Count() != command.ExpectedCurrentPermissionIds.Count)))
+            return TypedResults.BadRequest();
         command.RoleId = roleId;
         command.StorageTenantId = DefaultSeedData.MasterTenant.Id;
         try
         {
             await write.ExecuteAsync(http.User, "roles.permissions.replace",
                 async () => await sender.Send(command), roleId,
-                expectedPermissionIds: command.PermissionIds);
+                expectedPermissionIds: command.PermissionIds,
+                expectedCurrentPermissionIds: command.ExpectedCurrentPermissionIds);
             return TypedResults.NoContent();
         }
         catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+        catch (PlatformRoleGrantConflictException) { return TypedResults.Conflict(); }
     }
-    public async Task<Results<Ok<RolePermissionTreeResponseDto>, BadRequest>> RolePermissionsTree(IDispatcher sender, Guid roleId)
+    public async Task<Results<Ok<RolePermissionTreeResponseDto>, ForbidHttpResult>> RolePermissionsTree(
+        IDispatcher sender, AuthorizedPlatformMasterWrite gateway,
+        HttpContext http, Guid roleId, CancellationToken cancellationToken)
     {
-        var res = await sender.Query(new RolePermissionsTreeQuery { RoleId = roleId });
-        return TypedResults.Ok(res);
+        try
+        {
+            using var authorized = await gateway.BeginAsync(http.User, roleId, cancellationToken);
+            var res = await sender.Query(new RolePermissionsTreeQuery { RoleId = roleId }, cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
     }
     public async Task<Results<NoContent, ForbidHttpResult>> RoleChangeState(IDispatcher sender, PlatformRoleWriteExecutor write, HttpContext http, Guid id)
     {

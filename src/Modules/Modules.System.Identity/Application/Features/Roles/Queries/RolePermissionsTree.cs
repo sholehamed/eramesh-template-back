@@ -10,6 +10,7 @@ namespace Modules.System.Identity.Application.Features.Roles.Queries
     public sealed class RolePermissionTreeResponseDto
     {
         public List<ModulePermissionTreeDto> Modules { get; set; } = new();
+        public List<PermissionTreeDto> UncategorizedPermissions { get; set; } = new();
         public List<Guid> SelectedPermissionIds { get; set; } = new();
     }
 
@@ -59,6 +60,12 @@ namespace Modules.System.Identity.Application.Features.Roles.Queries
        public async Task<RolePermissionTreeResponseDto> Handle(RolePermissionsTreeQuery request, CancellationToken cancellationToken)
         {
             var master = global::Modules.System.Identity.Infrastructure.Persistence.DefaultSeedData.MasterTenant.Id;
+            if (!await _context.Roles.IgnoreQueryFilters(["tenant"]).AsNoTracking()
+                .AnyAsync(x => x.Id == request.RoleId && x.TenantId == master &&
+                    x.Scope == global::Modules.System.Identity.Domain.Entities.RoleScope.System &&
+                    x.NormalizedName != "SUPERADMIN", cancellationToken))
+                throw new UnauthorizedAccessException("Role is outside the editable System scope.");
+
             var selectedPermissionIds = await _context.RolePermissions
              .IgnoreQueryFilters(["tenant"]).AsNoTracking()
              .Where(x => x.RoleId == request.RoleId && x.TenantId == master && x.Role!.TenantId == master)
@@ -111,9 +118,22 @@ namespace Modules.System.Identity.Application.Features.Roles.Queries
                 })
                 .ToListAsync(cancellationToken);
 
+            // Include every active permission the existing writer can accept, even
+            // when its resource/module is missing or inactive. Never silently omit a grant.
+            var categorizedIds = modules.SelectMany(m => m.Resources)
+                .SelectMany(r => r.Permissions).Select(p => p.Id).ToHashSet();
+            var activePermissions = await _context.Permissions.AsNoTracking()
+                .Where(p => p.IsActive).OrderBy(p => p.Code).ThenBy(p => p.Id)
+                .Select(p => new PermissionTreeDto
+                {
+                    Id = p.Id, ResourceId = p.ResourceId, Code = p.Code,
+                    Name = p.Name, Description = p.Description, IsActive = p.IsActive
+                }).ToListAsync(cancellationToken);
+
             return new RolePermissionTreeResponseDto
             {
                 Modules = modules,
+                UncategorizedPermissions = activePermissions.Where(p => !categorizedIds.Contains(p.Id)).ToList(),
                 SelectedPermissionIds = selectedPermissionIds
             };
         }

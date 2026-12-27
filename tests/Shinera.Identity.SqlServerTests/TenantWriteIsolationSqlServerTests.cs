@@ -324,7 +324,7 @@ public sealed class TenantWriteIsolationSqlServerTests
                 SecurityStamp = "test-stamp"
             };
             var adminRole = new Role(scope, "superadmin", "Admin");
-            var target = new Role(scope, "operator", "Managed");
+            var target = new Role(scope, "operator", "Managed") { Scope = RoleScope.System };
             var otherRole = new Role(foreign.Id, "foreign", "Denied");
             var membership = new UserRole(scope, actor.Id, adminRole.Id);
             var permission = new Permission { Code = "ROLES.VIEW", Name = "roles.view" };
@@ -365,7 +365,7 @@ public sealed class TenantWriteIsolationSqlServerTests
             Assert.Equal(1, await CountAuditEventsAsync(guarded, "RolePermission"));
 
             // Replacing the same permission set is a semantic no-op:
-            // the legacy handler rewrites its rows, but must emit no new audit.
+            // no changed rows or new audit should be emitted.
             await writer.ExecuteAsync(principal, "roles.permissions.replace",
                 async () => await new UpdateRolePermissionsCommandHandler(guarded)
                     .Handle(command, CancellationToken.None), target.Id,
@@ -823,7 +823,7 @@ public sealed class TenantWriteIsolationSqlServerTests
                 PasswordHash = "test-only", SecurityStamp = "test-grant-stamp"
             };
             var super = new Role(masterId, "superadmin", "Root administrator");
-            var operatorRole = new Role(masterId, "operator", "Nonprivileged role");
+            var operatorRole = new Role(masterId, "operator", "Nonprivileged role") { Scope = RoleScope.System };
             var otherRole = new Role(masterId, "auditor", "Other role");
             var group = new Group { TenantId = masterId, Name = "Operators", NormalizedName = "OPERATORS" };
             var otherGroup = new Group { TenantId = masterId, Name = "Auditors", NormalizedName = "AUDITORS" };

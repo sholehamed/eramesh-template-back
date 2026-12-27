@@ -1,4 +1,6 @@
 using Dapper;
+using Modules.System.Identity.Application.Features.Roles.Commands;
+using Modules.System.Identity.Application.Features.Roles.Queries;
 using Infrastructure.Shared.Persistence.Interceptors;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
@@ -2010,6 +2012,40 @@ public sealed class ProviderContractTests
                 PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, actor, 1, 101, null));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 PlatformGrantAuditReader.ReadDenialsAsync(db, gateway, new ClaimsPrincipal(), 1, 10, null));
+
+            // The same role tree and audited replacement work on both real engines.
+            var rolePermissionTree = new RolePermissionTreeQueryHandler(db);
+            async Task<RolePermissionTreeResponseDto> ReadRoleTree(Guid roleId)
+            {
+                using var authorized = await gateway.BeginAsync(actor, roleId);
+                return await rolePermissionTree.Handle(new RolePermissionsTreeQuery { RoleId = roleId }, default);
+            }
+            var tree = await ReadRoleTree(operatorRole.Id);
+            Assert.Contains(tree.UncategorizedPermissions, x => x.Id == directPermission.Id);
+            Assert.Empty(tree.SelectedPermissionIds);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ReadRoleTree(tenantRole.Id));
+            var rolePermissionWriter = new PlatformRoleWriteExecutor(gateway, db, scope,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PlatformRoleWriteExecutor>.Instance);
+            async Task ReplaceRolePermissions(Guid[] desired, Guid[] baseline)
+            {
+                var command = new UpdateRolePermissionsCommand
+                {
+                    StorageTenantId = master.Id, RoleId = operatorRole.Id, PermissionIds = desired.ToList()
+                };
+                await rolePermissionWriter.ExecuteAsync(actor, "roles.permissions.replace",
+                    () => new UpdateRolePermissionsCommandHandler(db).Handle(command, default), operatorRole.Id,
+                    expectedPermissionIds: desired, expectedCurrentPermissionIds: baseline);
+            }
+            await ReplaceRolePermissions([directPermission.Id], []);
+            Assert.Equal(directPermission.Id, Assert.Single((await ReadRoleTree(operatorRole.Id)).SelectedPermissionIds));
+            await Assert.ThrowsAsync<PlatformRoleGrantConflictException>(() => ReplaceRolePermissions([], []));
+            await ReplaceRolePermissions([directPermission.Id], [directPermission.Id]);
+            await ReplaceRolePermissions([], [directPermission.Id]);
+            Assert.Empty((await ReadRoleTree(operatorRole.Id)).SelectedPermissionIds);
+            Assert.Equal(2, (await PlatformGrantAuditReader.ReadAsync(db, gateway, actor, 1, 100,
+                operatorRole.Id.ToString())).Data.Count(x => x.Kind == "RolePermission"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => rolePermissionWriter.ExecuteAsync(
+                actor, "roles.permissions.replace", () => Task.CompletedTask, tenantRole.Id));
 
             var rollback = await SystemPendingAccountWriter.CreateAsync(db, gateway, hasher, actor,
                 new("rollback.system", "rollback@example.test", "Rollback", "System"), true);
