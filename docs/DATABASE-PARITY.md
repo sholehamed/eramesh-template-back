@@ -240,3 +240,6 @@ Both-provider ProviderContractTests verify the same EF tree including standalone
 
 ### F06.03 Reviewed System Registry and UI decisions
 System reviewed Apply now accepts SQL Server and PostgreSQL via the existing EF transaction, no provider-specific DDL. Keep stale fingerprint check and idempotent additive apply. Real provider fixture exercises actual catalog reconcile, stale/no-op and UI access decisions with explicit grants/direct deny; fixture uses an empty endpoint source, so runtime endpoint integrity and production review remain separate. CI pending; previous #31 provider jobs passed in 52112350844.
+
+### F06.03 API resource legacy sync
+The same EF path now skips registry-owned endpoints and conflicting legacy aliases, preserves manual/disabled/deprecated rows, and returns missing resource errors. Shared provider contract checks scoped sync on migrated SQL Server and PostgreSQL disposable databases. Prior #32 real provider jobs passed (52113947119). New CI pending; no migrations or new dependencies.
