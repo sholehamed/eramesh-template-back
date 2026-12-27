@@ -193,7 +193,7 @@ public sealed class CurrentSystemUiAccessTests
     }
 
     [Fact]
-    public async Task Snapshot_contains_all_15_roots_32_pages_9_actions_and_fails_closed_without_grants()
+    public async Task Snapshot_contains_all_registered_pages_and_actions_and_fails_closed_without_grants()
     {
         await using var db = await DbAsync();
         await RegisterAsync(db);
@@ -205,17 +205,18 @@ public sealed class CurrentSystemUiAccessTests
         var snapshot = await service.GetSnapshotAsync(Principal(user));
         Assert.NotNull(snapshot);
         Assert.Equal(2, snapshot.SchemaVersion);
-        Assert.Equal(89, snapshot.Entries.Count);
+        Assert.Equal(90, snapshot.Entries.Count);
         Assert.Equal(53, snapshot.Entries.Count(x => x.Type == "PAGE"));
-        Assert.Equal(36, snapshot.Entries.Count(x => x.Type == "ACTION"));
+        Assert.Equal(37, snapshot.Entries.Count(x => x.Type == "ACTION"));
         Assert.All(snapshot.Entries, x => Assert.False(x.Allowed));
-        Assert.Equal(89, snapshot.Entries.Select(x => x.Key)
+        Assert.Equal(90, snapshot.Entries.Select(x => x.Key)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count());
         // Control Tower adds the 15th System root and must remain denied
         // to an account without the corresponding PAGE permission.
         Assert.Contains(snapshot.Entries, x =>
             x.Key == "system.control-tower" &&
             x.Route == "/system/control-tower" && !x.Allowed);
+        Assert.Contains(snapshot.Entries, x => x.Key == "system.control-tower.action.read-trace" && x.Type == "ACTION" && !x.Allowed);
         Assert.Contains(snapshot.Entries, x => x.Key == "system.roles.permissions" &&
             x.Route == "/system/roles/:roleId/permissions" && !x.Allowed);
         Assert.Contains(snapshot.Entries, x => x.Key == "system.roles.action.assign-permissions" &&

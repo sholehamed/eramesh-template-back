@@ -18,7 +18,7 @@ public sealed class FoundationTempoTraceReader(
     private const int MaxTraceBytes = 1_048_576;
     private const int MaxSpans = 256;
     private static readonly Regex TraceIdPattern = new(
-        "^[a-fA-F0-9]{32}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        @"\A[a-fA-F0-9]{32}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex SpanIdPattern = new(
         "^[a-fA-F0-9]{16}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex SafeLabelPattern = new(
@@ -56,7 +56,7 @@ public sealed class FoundationTempoTraceReader(
 
     public async Task<ReadResult> ReadAsync(string traceId, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(traceId) || !TraceIdPattern.IsMatch(traceId))
+        if (string.IsNullOrEmpty(traceId) || !TraceIdPattern.IsMatch(traceId) || traceId.All(c => c == '0'))
             return ReadResult.From(ReadState.Invalid);
 
         if (!config.GetValue<bool>("Observability:Read:Enabled"))
@@ -115,7 +115,7 @@ public sealed class FoundationTempoTraceReader(
                 return Parse(traceId.ToLowerInvariant(), json.RootElement);
             }
             catch (Exception ex) when (ex is JsonException or FormatException or OverflowException
-                                       or InvalidOperationException or IOException)
+                                       or InvalidOperationException or IOException or ArgumentOutOfRangeException)
             {
                 return ReadResult.From(ReadState.Unavailable);
             }

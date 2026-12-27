@@ -54,6 +54,10 @@ public sealed class ControlTowerTempoReaderTests
         var h = new FakeHandler(_ => Json("{}"));
         Assert.Equal(FoundationTempoTraceReader.ReadState.Invalid,
             (await Create(h).ReadAsync("../etc/passwd", default)).State);
+        Assert.Equal(FoundationTempoTraceReader.ReadState.Invalid,
+            (await Create(h).ReadAsync(new string('a', 32) + "\n", default)).State);
+        Assert.Equal(FoundationTempoTraceReader.ReadState.Invalid,
+            (await Create(h).ReadAsync(new string('0', 32), default)).State);
         Assert.Equal(FoundationTempoTraceReader.ReadState.Unavailable,
             (await Create(h, enabled: false).ReadAsync(new string('a', 32), default)).State);
         Assert.Equal(FoundationTempoTraceReader.ReadState.Unavailable,
