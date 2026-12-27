@@ -586,7 +586,8 @@ public sealed class ProviderContractTests
             var version = new CatalogPlanVersion {
                 PlanId = plan.Id, VersionNumber = 1, DisplayTitle = "Usage Test", Status = "Draft" };
             var now = DateTime.UtcNow;
-            now = now.AddTicks(-(now.Ticks % 10)); // exact on both providers
+            // Deliberate six-digit fraction: exact for datetime2/timestamptz, not legacy datetime.
+            now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond + 1234560, DateTimeKind.Utc);
             var starts = now.AddDays(-2);
             var ends = now.AddMonths(2);
 
@@ -865,10 +866,21 @@ public sealed class ProviderContractTests
 
             // Any mismatched period definition is not reported as "0 used".
             using (var connection = database.CreateConnection())
-                await connection.ExecuteAsync(
+            {
+                // Dapper's inferred SqlClient DateTime uses legacy datetime precision.
+                // Match the exact persisted period key, as the real adapter does.
+                var timestampType = database.Provider == DatabaseProvider.SqlServer
+                    ? System.Data.DbType.DateTime2 : System.Data.DbType.DateTime;
+                var parameters = new DynamicParameters();
+                parameters.Add("end", currentWindow.EndUtc.AddMinutes(1), timestampType);
+                parameters.Add("start", currentWindow.StartUtc, timestampType);
+                parameters.Add("tenant", a.Id, System.Data.DbType.Guid);
+                parameters.Add("code", "appointments.monthly", System.Data.DbType.String, size: 150);
+                Assert.Equal(1, await connection.ExecuteAsync(
                     $"UPDATE {Q("TenantUsageBalances")} SET {Q("PeriodEndUtc")}=@end " +
                     $"WHERE {Q("TenantId")}=@tenant AND {Q("CapabilityCode")}=@code AND {Q("PeriodStartUtc")}=@start",
-                    new { end = currentWindow.EndUtc.AddMinutes(1), tenant = a.Id, code = "appointments.monthly", start = currentWindow.StartUtc });
+                    parameters));
+            }
             var conflicted = await Read(actorA.Id, a.Id);
             var item = Assert.Single(conflicted.Items,
                 x => x.Code == "appointments.monthly");
