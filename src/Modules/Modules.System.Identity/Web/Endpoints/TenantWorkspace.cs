@@ -70,7 +70,8 @@ public static class TenantWorkspace
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/admin-capabilities", GetAdministrationCapabilities)
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members", GetMembers)
-            .RequireAuthorization().WithTags("Tenant Workspace");
+            .RequireAuthorization().Produces<DirectoryPage<WorkspaceMemberDto>>()
+            .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members/audit", GetMemberAudit)
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/members", CreatePendingMember)
@@ -513,7 +514,12 @@ public static class TenantWorkspace
         });
     }
 
-    public sealed record DirectoryPage<T>(IReadOnlyList<T> Items, int Page, bool HasNext);
+    public sealed record DirectoryPage<T>(IReadOnlyList<T> Items, int Page, bool HasNext)
+    {
+        // Only returned by endpoints that explicitly calculate an exact count.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public int? TotalCount { get; init; }
+    }
     public sealed record WorkspaceMemberDto(
         Guid Id, string UserName, string? Email, string? FirstName, string? LastName, bool IsActive);
     public sealed record WorkspaceRoleDto(
@@ -533,16 +539,18 @@ public static class TenantWorkspace
         if (page < 1 || page > 1000) return Results.BadRequest();
 
         var tenantId = current.ActiveTenantId!.Value;
-        var rows = await db.Users.AsNoTracking()
-            .Where(u => u.TenantId == tenantId && u.UserType == UserType.Tenant)
-            .OrderBy(u => u.UserName).ThenBy(u => u.Id)
+        var query = db.Users.AsNoTracking()
+            .Where(u => u.TenantId == tenantId && u.UserType == UserType.Tenant);
+        var totalCount = await query.CountAsync(ct);
+        var rows = await query.OrderBy(u => u.UserName).ThenBy(u => u.Id)
             .Skip((page - 1) * DirectoryPageSize)
             .Take(DirectoryPageSize + 1)
             .Select(u => new WorkspaceMemberDto(
                 u.Id, u.UserName, u.Email, u.FirstName, u.LastName, u.IsActive))
             .ToListAsync(ct);
         return Results.Ok(new DirectoryPage<WorkspaceMemberDto>(
-            rows.Take(DirectoryPageSize).ToArray(), page, rows.Count > DirectoryPageSize));
+            rows.Take(DirectoryPageSize).ToArray(), page, rows.Count > DirectoryPageSize)
+            { TotalCount = totalCount });
     }
 
 
