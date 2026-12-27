@@ -1,4 +1,7 @@
 using Dapper;
+using Infrastructure.Shared.Persistence.Interceptors;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
+using Modules.System.Identity.Web.Endpoints;
 using Infrastructure.Shared.Persistence;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -1070,6 +1073,132 @@ public sealed class ProviderContractTests
             db.ChangeTracker.Clear();
             await db.Database.EnsureDeletedAsync();
         }
+    }
+
+
+    [Fact]
+    public async Task Identity_real_tenant_security_writers_preserve_versions_grants_and_audits()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        var own = new Tenant(Guid.NewGuid(), null, "Owner workspace", "security-own", "own.test") { IsActive = true };
+        var other = new Tenant(Guid.NewGuid(), null, "Other workspace", "security-other", "other.test") { IsActive = true };
+        var actor = new User(Guid.NewGuid(), own.Id, "owner", "owner@example.test", "Test", "Owner", UserType.Tenant)
+        { IsActive = true, NormalizedUserName = "OWNER", NormalizedEmail = "OWNER@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var member = new User(Guid.NewGuid(), own.Id, "member", "member@example.test", "Test", "Member", UserType.Tenant)
+        { IsActive = true, NormalizedUserName = "MEMBER", NormalizedEmail = "MEMBER@EXAMPLE.TEST", PasswordHash = "fixture" };
+        var ownerRole = new Role(own.Id, "Owner", null) { Scope = RoleScope.Tenant };
+        var foreignRole = new Role(other.Id, "Foreign", null) { Scope = RoleScope.Tenant };
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(actor.Id, own.Id)));
+        await using var setup = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await setup.Database.MigrateAsync();
+            setup.Tenants.AddRange(own, other);
+            setup.Users.AddRange(actor, member);
+            setup.Roles.AddRange(ownerRole, foreignRole);
+            setup.UserRoles.Add(new UserRole(own.Id, actor.Id, ownerRole.Id));
+            await setup.SaveChangesAsync();
+            var catalog = new TenantPermissionCatalogSync(setup);
+            var preview = await catalog.PreviewAsync();
+            Assert.True(preview.CanApply);
+            await catalog.ApplyAsync(preview.Fingerprint);
+            var current = new TenantContext();
+            current.InitializeTenant(actor.Id, own.Id, [own.Id], [own.Id], own.Id);
+            var scope = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var scopedOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(current, scope));
+            await using var db = new IdentityDbContext(scopedOptions.Options, current);
+
+            var started = DateTime.UtcNow.AddSeconds(-1);
+            var role = await TenantRoleLifecycleWriter.CreateAsync(current, db, new("Scheduler", null));
+            var group = await TenantGroupLifecycleWriter.CreateAsync(current, db, new("Support", null));
+            Assert.Equal(8, Convert.FromBase64String(role.Version).Length);
+            Assert.Equal(8, Convert.FromBase64String(group.Version).Length);
+            var originalRole = role.Version;
+            var originalGroup = group.Version;
+            role = await TenantRoleLifecycleWriter.UpdateAsync(current, db, role.Id, new("Scheduler updated", null, role.Version));
+            group = await TenantGroupLifecycleWriter.UpdateAsync(current, db, group.Id, new("Support updated", null, group.Version));
+            Assert.NotEqual(originalRole, role.Version);
+            Assert.NotEqual(originalGroup, group.Version);
+            await Assert.ThrowsAsync<TenantRoleLifecycleConflictException>(() =>
+                TenantRoleLifecycleWriter.UpdateAsync(current, db, role.Id, new("Stale", null, originalRole)));
+            await Assert.ThrowsAsync<TenantGroupLifecycleConflictException>(() =>
+                TenantGroupLifecycleWriter.UpdateAsync(current, db, group.Id, new("Stale", null, originalGroup)));
+            var recorded = await db.Roles.AsNoTracking().SingleAsync(x => x.Id == role.Id);
+            Assert.InRange(recorded.CreatedAt, started, DateTime.UtcNow.AddSeconds(1));
+            Assert.NotNull(recorded.LastModifiedAt);
+            Assert.InRange(recorded.LastModifiedAt!.Value, started, DateTime.UtcNow.AddSeconds(1));
+            if (database.Provider == DatabaseProvider.PostgreSql)
+                Assert.Equal(DateTimeKind.Utc, recorded.CreatedAt.Kind);
+
+            var code = TenantWorkspacePermissionCatalog.MembersRead;
+            var grantVersion = await TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(role.Version, [code]), default, scope);
+            Assert.NotEqual(role.Version, grantVersion);
+            Assert.Equal(grantVersion, await TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(grantVersion, [code]), default, scope));
+            await Assert.ThrowsAsync<TenantRoleGrantConflictException>(() =>
+                TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(role.Version, []), default, scope));
+            Assert.Single(await db.RolePermissions.AsNoTracking().Where(x => x.RoleId == role.Id).ToListAsync());
+
+            var membershipVersion = await TenantGroupMemberAssignmentWriter.ChangeAsync(current, db, group.Id, member.Id, new(true, group.Version), scope);
+            Assert.NotEqual(group.Version, membershipVersion);
+            await Assert.ThrowsAsync<TenantGroupRoleConflictException>(() =>
+                TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, group.Version), scope));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, foreignRole.Id, new(true, membershipVersion), scope));
+            var groupRoleVersion = await TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(true, membershipVersion), scope);
+            Assert.NotEqual(membershipVersion, groupRoleVersion);
+            var memberVersion = Convert.ToBase64String(await db.Users.AsNoTracking().Where(x => x.Id == member.Id).Select(x => x.RowVersion).SingleAsync());
+            var assignedVersion = await TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, [role.Id]), default, scope);
+            Assert.NotEqual(memberVersion, assignedVersion);
+            await Assert.ThrowsAsync<TenantMemberRoleConflictException>(() =>
+                TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(memberVersion, []), default, scope));
+            Assert.Single(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id && x.UserId == member.Id).ToListAsync());
+            Assert.Single(await db.GroupRoles.AsNoTracking().Where(x => x.GroupId == group.Id && x.RoleId == role.Id).ToListAsync());
+            Assert.Single(await db.UserRoles.AsNoTracking().Where(x => x.UserId == member.Id && x.RoleId == role.Id).ToListAsync());
+
+            var revokedMember = await TenantMemberRoleAssignmentWriter.ReplaceAsync(current, db, member.Id, new(assignedVersion, []), default, scope);
+            Assert.NotEqual(assignedVersion, revokedMember);
+            var revokedGroupRole = await TenantGroupRoleAssignmentWriter.ChangeAsync(current, db, group.Id, role.Id, new(false, groupRoleVersion), scope);
+            var revokedGroupMember = await TenantGroupMemberAssignmentWriter.ChangeAsync(current, db, group.Id, member.Id, new(false, revokedGroupRole), scope);
+            var revokedGrant = await TenantRolePermissionGrantWriter.ReplaceAsync(current, db, role.Id, new(grantVersion, []), default, scope);
+            Assert.Empty(await db.RolePermissions.AsNoTracking().Where(x => x.RoleId == role.Id).ToListAsync());
+            Assert.Empty(await db.UserRoles.AsNoTracking().Where(x => x.UserId == member.Id).ToListAsync());
+            Assert.Empty(await db.GroupRoles.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
+            Assert.Empty(await db.UserGroups.AsNoTracking().Where(x => x.GroupId == group.Id).ToListAsync());
+            Assert.False((await TenantRoleLifecycleWriter.ChangeStateAsync(current, db, role.Id, new(false, revokedGrant))).IsActive);
+            Assert.False((await TenantGroupLifecycleWriter.ChangeStateAsync(current, db, group.Id, new(false, revokedGroupMember))).IsActive);
+
+            using var connection = database.CreateConnection();
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            foreach (var (table, count) in new (string, int)[]
+            {
+                ("TenantRoleChangeAuditEntries", 3), ("TenantGroupChangeAuditEntries", 3),
+                ("TenantRoleGrantAuditEntries", 2), ("TenantGroupMembershipAuditEntries", 2),
+                ("TenantGroupRoleAuditEntries", 2), ("TenantMemberRoleAuditEntries", 2)
+            })
+                Assert.Equal(count, await connection.QuerySingleAsync<int>(
+                    $"SELECT CAST(COUNT(*) AS int) FROM {Q(table)} WHERE {Q("TenantId")} = @tenant AND {Q("ActorUserId")} = @actor",
+                    new { tenant = own.Id, actor = actor.Id }));
+        }
+        finally
+        {
+            setup.ChangeTracker.Clear();
+            await setup.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private sealed class SecurityFixtureUser(Guid userId, Guid tenantId) : Application.Shared.Abstractions.ICurrentUser
+    {
+        public string UserAgent => "provider-contract";
+        public string? IpAddress => "127.0.0.1";
+        public bool IsAuthenticated => true;
+        public Guid UserId => userId;
+        public Guid HomeTenantId => tenantId;
+        public string? UserName => "fixture";
+        public IEnumerable<System.Security.Claims.Claim> GetClaims() => [];
     }
 
     private static async Task AssertAppendOnlyLedgers(DatabaseConfiguration database)

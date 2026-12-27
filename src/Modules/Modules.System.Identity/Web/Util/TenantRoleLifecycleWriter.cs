@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -61,7 +62,7 @@ public static class TenantRoleLifecycleWriter
         ITenantContext current, IdentityDbContext db, string key,
         CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() ||
+        if (!TenantSecuritySql.Supports(db) ||
             current.IsSystemContext || current.UserId is not Guid userId ||
             userId == Guid.Empty || current.ActiveTenantId is not Guid tenantId ||
             tenantId == Guid.Empty || current.HomeTenantId != tenantId ||
@@ -233,13 +234,6 @@ public static class TenantRoleLifecycleWriter
         if (db.Database.CurrentTransaction is null ||
             action is not ("create" or "update" or "state"))
             throw new InvalidOperationException("Tenant role audit requires a SQL transaction.");
-        var auditId = Guid.NewGuid();
-        return db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantRoleChangeAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[RoleId],[Action],
-                 [PreviousName],[CurrentName],[PreviousActive],[CurrentActive])
-            VALUES ({auditId},{tenantId},{actor},{role.Id},{action},
-                    {previousName},{role.Name},{previousActive},{role.IsActive})
-            """, ct);
+        return TenantSecuritySql.RecordRoleChangeAsync(db, tenantId, actor, role.Id, action, previousName, role.Name, previousActive, role.IsActive, ct);
     }
 }

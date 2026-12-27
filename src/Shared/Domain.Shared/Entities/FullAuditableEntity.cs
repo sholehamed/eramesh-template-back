@@ -23,7 +23,7 @@ namespace Domain.Shared.Entities
         public void Delete(Guid userId, string ip)
         {
             IsDeleted = true;
-            DeletedAt = DateTime.Now;
+            DeletedAt = DateTime.UtcNow;
             DeletedBy = userId;
             DeletedByIp = ip;
         }

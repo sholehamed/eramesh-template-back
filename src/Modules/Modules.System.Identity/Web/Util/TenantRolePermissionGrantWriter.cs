@@ -1,9 +1,9 @@
 using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
 
@@ -89,8 +89,8 @@ public static class TenantRolePermissionGrantWriter
         TrustedTenantWriteScope? intentScope = null)
     {
         // No InMemory/provider fallback: audit+CAS must be atomic real SQL.
-        if (!db.Database.IsSqlServer())
-            throw new InvalidOperationException("Tenant grant writes require SQL Server.");
+        if (!TenantSecuritySql.Supports(db))
+            throw new InvalidOperationException("Tenant grant writes require a supported relational provider.");
 
         if (!await CanEditAsync(current, db, roleId, ct))
             throw new UnauthorizedAccessException("Tenant grant write not authorized.");
@@ -193,11 +193,7 @@ public static class TenantRolePermissionGrantWriter
 
             // Role.RowVersion is the CAS token for the *entire* grant set.
             // This update serializes concurrent writers to the same role.
-            var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Roles] SET [Description] = [Description]
-                WHERE [Id] = {roleId} AND [TenantId] = {tenantId}
-                  AND [RowVersion] = {expected}
-                """, ct);
+            var changed = await TenantSecuritySql.TouchAsync(db, TenantSecuritySql.Target.Role, roleId, tenantId, expected, ct);
             if (changed != 1)
                 throw new TenantRoleGrantConflictException("Role version changed.");
 
@@ -232,12 +228,6 @@ public static class TenantRolePermissionGrantWriter
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Tenant grant audit requires atomic SQL transaction.");
-        var auditId = Guid.NewGuid();
-        return db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantRoleGrantAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[RoleId],[PermissionId],[PermissionCode],[Action])
-            VALUES
-                ({auditId},{tenantId},{actor},{roleId},{permissionId},{code},{action})
-            """, ct);
+        return TenantSecuritySql.RecordRoleGrantAsync(db, tenantId, actor, roleId, permissionId, code, action, ct);
     }
 }
