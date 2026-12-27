@@ -163,13 +163,7 @@ public static class TenantPendingMemberWriter
             var hash = hasher.HashPassword(member, temporaryPassword);
             var now = DateTime.UtcNow;
             var expiry = now.AddMinutes(60);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberTemporaryCredentials]
-                    ([Id],[TenantId],[TargetUserId],[IssuedByUserId],
-                     [PasswordHash],[CreatedAtUtc],[ExpiresAtUtc],[FailedAttempts])
-                VALUES ({Guid.NewGuid()},{tenantId},{member.Id},{actor},
-                    {hash},{now},{expiry},{0})
-                """, ct);
+            await TenantMemberLifecycleSql.InsertTemporaryCredentialAsync(db, tenantId, member.Id, actor, hash, now, expiry, ct);
             await TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, member.Id, "create_inactive", ct);
             await TenantMemberLifecycleSql.AuditAsync(db, tenantId, actor, member.Id, "temp_issued", ct);
             await tx.CommitAsync(ct);

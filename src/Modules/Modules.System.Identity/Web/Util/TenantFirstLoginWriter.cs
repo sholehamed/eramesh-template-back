@@ -1,12 +1,14 @@
 using System.Data;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
+using Microsoft.Data.SqlClient;
+using Npgsql;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -59,7 +61,7 @@ public static class TenantFirstLoginWriter
     public static async Task<bool> CanIssueAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -159,34 +161,11 @@ public static class TenantFirstLoginWriter
             var expiry = now.AddMinutes(60);
             var password = GenerateTemporaryPassword();
             var hashed = hasher.HashPassword(target, password);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberTemporaryCredentials]
-                SET [RevokedAtUtc] = {now}
-                WHERE [TenantId] = {tenantId} AND [TargetUserId] = {memberId}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberFirstLoginChallenges]
-                SET [RevokedAtUtc] = {now}
-                WHERE [TenantId] = {tenantId} AND [TargetUserId] = {memberId}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            // An earlier email invitation cannot activate a changed first-login
-            // credential behind Owner's back. SMTP invitation remains available
-            // as a separate explicit option when reissued later.
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberInvitations]
-                SET [RevokedAtUtc] = {now}
-                WHERE [TenantId] = {tenantId} AND [TargetUserId] = {memberId}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberTemporaryCredentials]
-                    ([Id],[TenantId],[TargetUserId],[IssuedByUserId],
-                     [PasswordHash],[CreatedAtUtc],[ExpiresAtUtc],[FailedAttempts])
-                VALUES ({Guid.NewGuid()},{tenantId},{memberId},{actor},
-                        {hashed},{now},{expiry},{0})
-                """, ct);
+            await TenantMemberLifecycleSql.RevokeTemporaryCredentialsAsync(db, tenantId, memberId, now, ct);
+            await TenantMemberLifecycleSql.RevokeFirstLoginChallengesAsync(db, tenantId, memberId, now, ct);
+            // An earlier email invitation cannot activate a changed first-login credential.
+            await TenantMemberLifecycleSql.RevokeOutstandingAsync(db, tenantId, memberId, now, ct);
+            await TenantMemberLifecycleSql.InsertTemporaryCredentialAsync(db, tenantId, memberId, actor, hashed, now, expiry, ct);
             await AuditAsync(db, tenantId, actor, memberId, "temp_issued", ct);
             await tx.CommitAsync(ct);
             return new IssueResult(password, expiry);
@@ -227,7 +206,7 @@ public static class TenantFirstLoginWriter
         IdentityDbContext db, IPasswordHasher<User> hasher,
         StartRequest? request, CancellationToken ct = default)
     {
-        if (!db.Database.IsSqlServer() || request is null ||
+        if (!TenantSecuritySql.Supports(db) || request is null ||
             request.TenantSlug is not { Length: >= 2 and <= 63 } slug || !Slug.IsMatch(slug) ||
             request.UserName is not { Length: >= 3 and <= 100 } name ||
             request.TemporaryPassword is not { Length: >= 20 and <= 64 } password)
@@ -237,62 +216,44 @@ public static class TenantFirstLoginWriter
         var strategy = db.Database.CreateExecutionStrategy();
         // A wrong attempt must COMMIT the failed-attempt counter before
         // reporting the same generic failure as an unknown account.
-        var result = await strategy.ExecuteAsync(async () =>
+        StartResult? result;
+        try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var tenant = await db.Tenants.AsNoTracking().Where(t => t.Slug == slug && t.IsActive)
-                .Select(t => t.Id).SingleOrDefaultAsync(ct);
-            var user = tenant == Guid.Empty ? null : await db.Users.SingleOrDefaultAsync(u =>
-                u.TenantId == tenant && u.UserType == UserType.Tenant &&
-                u.NormalizedUserName == normalizedName && !u.IsActive, ct);
-            if (user is null) return (StartResult?)null;
-
-            var rows = await db.Database.SqlQueryRaw<TempRow>(
-                """
-                SELECT TOP (1) [Id],[TenantId],[TargetUserId],[PasswordHash],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc],[FailedAttempts]
-                FROM [dbo].[TenantMemberTemporaryCredentials] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [TenantId]={0} AND [TargetUserId]={1}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                ORDER BY [CreatedAtUtc] DESC
-                """, tenant, user.Id).ToArrayAsync(ct);
-            var row = rows.SingleOrDefault();
-            var now = DateTime.UtcNow;
-            if (row is null || row.ExpiresAtUtc <= now || row.FailedAttempts >= 5)
-                return (StartResult?)null;
-
-            var check = hasher.VerifyHashedPassword(user, row.PasswordHash, password);
-            if (check == PasswordVerificationResult.Failed)
+            result = await strategy.ExecuteAsync(async () =>
             {
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE [dbo].[TenantMemberTemporaryCredentials]
-                    SET [FailedAttempts]=[FailedAttempts]+1
-                    WHERE [Id]={row.Id}
-                    """, ct);
-                await tx.CommitAsync(ct);
-                return (StartResult?)null;
-            }
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                var tenant = await db.Tenants.AsNoTracking().Where(t => t.Slug == slug && t.IsActive)
+                    .Select(t => t.Id).SingleOrDefaultAsync(ct);
+                var user = tenant == Guid.Empty ? null : await db.Users.SingleOrDefaultAsync(u =>
+                    u.TenantId == tenant && u.UserType == UserType.Tenant &&
+                    u.NormalizedUserName == normalizedName && !u.IsActive, ct);
+                if (user is null) return (StartResult?)null;
 
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberFirstLoginChallenges]
-                SET [RevokedAtUtc]={now}
-                WHERE [TenantId]={tenant} AND [TargetUserId]={user.Id}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            var challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            var hash = SHA256.HashData(Convert.FromHexString(challenge));
-            var expires = now.AddMinutes(10);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantMemberFirstLoginChallenges]
-                    ([Id],[TenantId],[TargetUserId],[TemporaryCredentialId],
-                     [TokenHash],[CreatedAtUtc],[ExpiresAtUtc])
-                VALUES ({Guid.NewGuid()},{tenant},{user.Id},{row.Id},
-                    {hash},{now},{expires})
-                """, ct);
-            await AuditAsync(db, tenant, user.Id, user.Id, "temp_verified", ct);
-            await tx.CommitAsync(ct);
-            return new StartResult(challenge, expires, true);
-        });
+                var row = await TenantMemberLifecycleSql.LockCurrentCredentialAsync(db, tenant, user.Id, ct);
+                var now = DateTime.UtcNow;
+                if (row is null || row.ExpiresAtUtc <= now || row.FailedAttempts >= 5)
+                    return (StartResult?)null;
+
+                var check = hasher.VerifyHashedPassword(user, row.PasswordHash, password);
+                if (check == PasswordVerificationResult.Failed)
+                {
+                    if (await TenantMemberLifecycleSql.RecordFailedAttemptAsync(db, row.Id, now, ct) != 1)
+                        throw new FirstLoginValidationException();
+                    await tx.CommitAsync(ct);
+                    return (StartResult?)null;
+                }
+
+                await TenantMemberLifecycleSql.RevokeFirstLoginChallengesAsync(db, tenant, user.Id, now, ct);
+                var challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                var hash = SHA256.HashData(Convert.FromHexString(challenge));
+                var expires = now.AddMinutes(10);
+                await TenantMemberLifecycleSql.InsertFirstLoginChallengeAsync(db, tenant, user.Id, row.Id, hash, now, expires, ct);
+                await AuditAsync(db, tenant, user.Id, user.Id, "temp_verified", ct);
+                await tx.CommitAsync(ct);
+                return new StartResult(challenge, expires, true);
+            });
+        }
+        catch (Exception e) when (IsSerializationAbort(e)) { throw new FirstLoginValidationException(); }
         return result ?? throw new FirstLoginValidationException();
     }
 
@@ -300,7 +261,7 @@ public static class TenantFirstLoginWriter
         IdentityDbContext db, IPasswordHasher<User> hasher,
         CompleteRequest? request, CancellationToken ct = default)
     {
-        if (!db.Database.IsSqlServer() || request is null ||
+        if (!TenantSecuritySql.Supports(db) || request is null ||
             request.TenantSlug is not { Length: >= 2 and <= 63 } slug || !Slug.IsMatch(slug) ||
             request.Challenge is not { Length: 64 } token ||
             !Regex.IsMatch(token, @"\A[A-F0-9]{64}\z", RegexOptions.CultureInvariant) ||
@@ -310,97 +271,80 @@ public static class TenantFirstLoginWriter
 
         var tokenHash = SHA256.HashData(Convert.FromHexString(token));
         var strategy = db.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
+        try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var now = DateTime.UtcNow;
-            var matches = await db.Database.SqlQueryRaw<ChallengeRow>(
-                """
-                SELECT [Id],[TenantId],[TargetUserId],[TemporaryCredentialId],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc]
-                FROM [dbo].[TenantMemberFirstLoginChallenges] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [TokenHash]={0}
-                """, tokenHash).ToArrayAsync(ct);
-            var ch = matches.SingleOrDefault();
-            if (ch is null || ch.UsedAtUtc is not null || ch.RevokedAtUtc is not null ||
-                ch.ExpiresAtUtc <= now) throw new FirstLoginValidationException();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                var ch = await TenantMemberLifecycleSql.LockFirstLoginChallengeAsync(db, tokenHash, ct);
+                var now = DateTime.UtcNow;
+                if (ch is null || ch.UsedAtUtc is not null || ch.RevokedAtUtc is not null ||
+                    ch.ExpiresAtUtc <= now) throw new FirstLoginValidationException();
 
-            var tenantValid = await db.Tenants.AsNoTracking().AnyAsync(t =>
-                t.Id == ch.TenantId && t.Slug == slug && t.IsActive, ct);
-            if (!tenantValid) throw new FirstLoginValidationException();
+                var tenantValid = await db.Tenants.AsNoTracking().AnyAsync(t =>
+                    t.Id == ch.TenantId && t.Slug == slug && t.IsActive, ct);
+                if (!tenantValid) throw new FirstLoginValidationException();
 
-            var credentials = await db.Database.SqlQueryRaw<TempRow>(
-                """
-                SELECT [Id],[TenantId],[TargetUserId],[PasswordHash],
-                    [ExpiresAtUtc],[UsedAtUtc],[RevokedAtUtc],[FailedAttempts]
-                FROM [dbo].[TenantMemberTemporaryCredentials] WITH (UPDLOCK,HOLDLOCK)
-                WHERE [Id]={0}
-                """, ch.TemporaryCredentialId).ToArrayAsync(ct);
-            var cred = credentials.SingleOrDefault();
-            if (cred is null || cred.TenantId != ch.TenantId ||
-                cred.TargetUserId != ch.TargetUserId || cred.UsedAtUtc is not null ||
-                cred.RevokedAtUtc is not null || cred.ExpiresAtUtc <= now ||
-                cred.FailedAttempts >= 5) throw new FirstLoginValidationException();
+                var cred = await TenantMemberLifecycleSql.LockCredentialAsync(db, ch.TemporaryCredentialId, ct);
+                now = DateTime.UtcNow;
+                if (ch.ExpiresAtUtc <= now || cred is null || cred.TenantId != ch.TenantId ||
+                    cred.TargetUserId != ch.TargetUserId || cred.UsedAtUtc is not null ||
+                    cred.RevokedAtUtc is not null || cred.ExpiresAtUtc <= now ||
+                    cred.FailedAttempts >= 5) throw new FirstLoginValidationException();
 
-            var user = await db.Users.SingleOrDefaultAsync(u =>
-                u.Id == ch.TargetUserId && u.TenantId == ch.TenantId &&
-                u.UserType == UserType.Tenant && !u.IsActive, ct);
-            if (user is null || await db.UserRoles.IgnoreQueryFilters(["tenant"])
-                .AsNoTracking().AnyAsync(ur => ur.TenantId == ch.TenantId &&
-                    ur.UserId == user.Id && ur.Role.TenantId == ch.TenantId &&
-                    ur.Role.NormalizedName == "OWNER" && ur.Role.Scope != RoleScope.System, ct))
-                throw new FirstLoginValidationException();
+                var user = await db.Users.SingleOrDefaultAsync(u =>
+                    u.Id == ch.TargetUserId && u.TenantId == ch.TenantId &&
+                    u.UserType == UserType.Tenant && !u.IsActive, ct);
+                if (user is null || await db.UserRoles.IgnoreQueryFilters(["tenant"])
+                    .AsNoTracking().AnyAsync(ur => ur.TenantId == ch.TenantId &&
+                        ur.UserId == user.Id && ur.Role.TenantId == ch.TenantId &&
+                        ur.Role.NormalizedName == "OWNER" && ur.Role.Scope != RoleScope.System, ct))
+                    throw new FirstLoginValidationException();
 
-            if (newPassword.Contains(user.UserName, StringComparison.OrdinalIgnoreCase) ||
-                hasher.VerifyHashedPassword(user, cred.PasswordHash, newPassword) !=
-                    PasswordVerificationResult.Failed ||
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "password123456789", "123456789012345", "qwerty123456789" }
-                    .Contains(newPassword))
-                throw new FirstLoginValidationException();
+                if (newPassword.Contains(user.UserName, StringComparison.OrdinalIgnoreCase) ||
+                    hasher.VerifyHashedPassword(user, cred.PasswordHash, newPassword) !=
+                        PasswordVerificationResult.Failed ||
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                        { "password123456789", "123456789012345", "qwerty123456789" }
+                        .Contains(newPassword))
+                    throw new FirstLoginValidationException();
 
-            user.PasswordHash = hasher.HashPassword(user, newPassword);
-            user.IsActive = true;
-            user.SecurityStamp = Guid.NewGuid().ToString("N");
-            user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
-            user.IsLockedOut = false;
-            user.LockoutEndUtc = null;
-            user.AccessFailedCount = 0;
-            user.LastModifiedAt = now;
-            await db.SaveChangesAsync(ct);
+                user.PasswordHash = hasher.HashPassword(user, newPassword);
+                user.IsActive = true;
+                user.SecurityStamp = Guid.NewGuid().ToString("N");
+                user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
+                user.IsLockedOut = false;
+                user.LockoutEndUtc = null;
+                user.AccessFailedCount = 0;
+                user.LastModifiedAt = now;
+                await db.SaveChangesAsync(ct);
 
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberFirstLoginChallenges]
-                SET [UsedAtUtc]={now}
-                WHERE [Id]={ch.Id} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL AND [ExpiresAtUtc]>{now}
-                """, ct);
-            var used = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberTemporaryCredentials]
-                SET [UsedAtUtc]={now}
-                WHERE [Id]={cred.Id} AND [UsedAtUtc] IS NULL
-                  AND [RevokedAtUtc] IS NULL AND [ExpiresAtUtc]>{now}
-                """, ct);
-            if (affected != 1 || used != 1) throw new FirstLoginValidationException();
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[TenantMemberInvitations]
-                SET [RevokedAtUtc]={now}
-                WHERE [TenantId]={ch.TenantId} AND [TargetUserId]={user.Id}
-                  AND [UsedAtUtc] IS NULL AND [RevokedAtUtc] IS NULL
-                """, ct);
-            await AuditAsync(db, ch.TenantId, user.Id, user.Id, "temp_activated", ct);
-            await tx.CommitAsync(ct);
-            // No auth session or normal OAuth token is created. Caller must
-            // redirect to ordinary login and authenticate with the NEW password.
-        });
+                var affected = await TenantMemberLifecycleSql.ConsumeFirstLoginChallengeAsync(db, ch.Id, now, ct);
+                var used = await TenantMemberLifecycleSql.ConsumeTemporaryCredentialAsync(db, cred.Id, now, ct);
+                if (affected != 1 || used != 1) throw new FirstLoginValidationException();
+                await TenantMemberLifecycleSql.RevokeOutstandingAsync(db, ch.TenantId, user.Id, now, ct);
+                await AuditAsync(db, ch.TenantId, user.Id, user.Id, "temp_activated", ct);
+                await tx.CommitAsync(ct);
+                // No auth session or normal OAuth token is created. Caller must
+                // redirect to ordinary login and authenticate with the NEW password.
+            });
+        }
+        catch (Exception e) when (IsSerializationAbort(e)) { throw new FirstLoginValidationException(); }
     }
+
+    // EF may wrap provider conflicts from SaveChanges. Never retry a partial write
+    // or disclose which account/proof caused the conflict.
+    internal static bool IsSerializationAbort(Exception error) => error switch
+    {
+        DbUpdateConcurrencyException => true,
+        PostgresException pg => pg.SqlState is "40001" or "40P01",
+        SqlException sql => sql.Number is 1205 or 3960,
+        DbUpdateException update when update.InnerException is not null => IsSerializationAbort(update.InnerException),
+        InvalidOperationException wrapper when wrapper.InnerException is not null => IsSerializationAbort(wrapper.InnerException),
+        _ => false
+    };
 
     private static Task AuditAsync(IdentityDbContext db, Guid tenantId,
         Guid actorId, Guid targetId, string action, CancellationToken ct) =>
-        db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantMemberLifecycleAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[TargetUserId],[Action],[OccurredAtUtc])
-            VALUES ({Guid.NewGuid()},{tenantId},{actorId},{targetId},
-                    {action},SYSUTCDATETIME())
-            """, ct);
+        TenantMemberLifecycleSql.AuditAsync(db, tenantId, actorId, targetId, action, ct);
 }

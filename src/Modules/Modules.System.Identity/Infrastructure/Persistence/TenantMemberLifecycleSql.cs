@@ -9,7 +9,7 @@ using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 namespace Modules.System.Identity.Infrastructure.Persistence;
 
 /// <summary>Fixed provider commands for pending members and hash-only invitations, on the caller's serializable transaction.</summary>
-internal static class TenantMemberLifecycleSql
+internal static partial class TenantMemberLifecycleSql
 {
     internal sealed record Invitation(Guid Id, Guid TenantId, Guid TargetUserId, Guid IssuedByUserId,
         byte[] RecipientEmailHash, DateTime ExpiresAtUtc, DateTime? SubmittedAtUtc,
