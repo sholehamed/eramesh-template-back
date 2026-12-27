@@ -484,6 +484,7 @@ public static class TenantWorkspace
             canViewMemberEffectivePermissions =
                 await TenantMemberEffectivePermissionReader.CanReadAsync(current, db, ct),
             canViewRoles = roles,
+            canAssignRolePermissions = await TenantRolePermissionGrantWriter.CanManageAsync(current, db, ct),
             canViewGroups = groups,
             canViewGroupAudit = groups && members && roles &&
                 await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct),
@@ -1056,7 +1057,7 @@ public static class TenantWorkspace
         }).ToArray();
         var eligible = items.All(x => x.Registered);
         var editable = eligible && await TenantRolePermissionGrantWriter.CanEditAsync(
-            current, db, id, ct);
+            current, db, id, ct) && await TenantRolePermissionGrantWriter.IsRegistryReadyAsync(db, ct);
         return Results.Ok(new TenantRolePermissionMatrix(
             role.Id, role.Name, items,
             role.RowVersion is { Length: > 0 } ? Convert.ToBase64String(role.RowVersion) : "",
