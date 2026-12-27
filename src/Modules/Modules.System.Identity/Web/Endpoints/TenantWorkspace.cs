@@ -120,6 +120,8 @@ public static class TenantWorkspace
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPatch($"/{backendPrefix.Trim('/')}/tenant/workspace/roles/{{id:guid}}/state", ChangeRoleState)
             .RequireAuthorization().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/roles/{{id:guid}}/audit", GetRoleAudit)
+            .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/roles/{{id:guid}}/permissions", GetRolePermissions)
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/roles/{{id:guid}}/permissions", ReplaceRolePermissions)
@@ -484,6 +486,8 @@ public static class TenantWorkspace
             canViewMemberEffectivePermissions =
                 await TenantMemberEffectivePermissionReader.CanReadAsync(current, db, ct),
             canViewRoles = roles,
+            canViewRoleAudit = roles && members && groups && TenantSecuritySql.Supports(db) &&
+                await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct),
             canAssignRolePermissions = await TenantRolePermissionGrantWriter.CanManageAsync(current, db, ct),
             canViewGroups = groups,
             canViewGroupAudit = groups && members && roles &&
@@ -1200,6 +1204,31 @@ public static class TenantWorkspace
         if (group is null) return Results.NotFound();
         return Results.Ok(await TenantGroupSecurityAuditReader.ReadAsync(
             db, tenantId, group.Id, group.Name, page, ct));
+    }
+
+    /// <summary>Owner-only role history, including member and group grant events.</summary>
+    public static async Task<IResult> GetRoleAudit(
+        ITenantContext current, IdentityDbContext db, HttpContext http,
+        Guid id, int page = 1, CancellationToken ct = default)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (id == Guid.Empty || page is < 1 or > 1000) return Results.BadRequest();
+        if (current.IsSystemContext || current.ActiveTenantId is not Guid tenantId ||
+            current.HomeTenantId != tenantId || !current.ReadableTenantIds.Contains(tenantId) ||
+            !await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, TenantWorkspacePermissionCatalog.RolesRead, ct) ||
+            !await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, TenantWorkspacePermissionCatalog.MembersRead, ct) ||
+            !await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, TenantWorkspacePermissionCatalog.GroupsRead, ct) ||
+            !await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct))
+            return DeniedAfterAuthentication();
+        if (!TenantSecuritySql.Supports(db))
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        var role = await db.Roles.AsNoTracking()
+            .Where(r => r.Id == id && r.TenantId == tenantId &&
+                r.Scope == RoleScope.Tenant && r.NormalizedName != "OWNER")
+            .Select(r => new { r.Id, r.Name }).SingleOrDefaultAsync(ct);
+        if (role is null) return Results.NotFound();
+        return Results.Ok(await TenantRoleSecurityAuditReader.ReadAsync(
+            db, tenantId, role.Id, role.Name, page, ct));
     }
 
     /// <summary>Only Tenant Groups + Roles PAGE permissions expose the role matrix.</summary>
