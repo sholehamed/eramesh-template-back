@@ -243,3 +243,8 @@ System reviewed Apply now accepts SQL Server and PostgreSQL via the existing EF 
 
 ### F06.03 API resource legacy sync
 The same EF path now skips registry-owned endpoints and conflicting legacy aliases, preserves manual/disabled/deprecated rows, and returns missing resource errors. Shared provider contract checks scoped sync on migrated SQL Server and PostgreSQL disposable databases. Prior #32 real provider jobs passed (52113947119). New CI pending; no migrations or new dependencies.
+
+
+### Account detail and Master tenant protection
+
+The F06 follow-up adds provider-independent account-type filters to the existing AutoMapper projection, and a deterministic installation tenant guard before any generic tenant write. Tenant DTOs expose a projected `isMaster` boolean based on the same historical ID. No provider-specific SQL or migrations. The existing real-provider registry fixture checks account scope and rejects all three Master mutations; verify the exact-head SQL Server and PostgreSQL CI jobs before merge. Local execution NOT RUN.

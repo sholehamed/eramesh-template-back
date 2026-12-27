@@ -36,14 +36,24 @@ public class Tenants : EndpointGroupBase
             return TypedResults.NotFound();
         }
     }
-    public async Task TenantChangeState(IDispatcher sender, Guid id)
+    public async Task<Results<NoContent, ForbidHttpResult>> TenantChangeState(IDispatcher sender, Guid id, CancellationToken cancellationToken = default)
     {
-        await sender.Send(new TenantChangeStateCommand(id));
+        try
+        {
+            await sender.Send(new TenantChangeStateCommand(id), cancellationToken);
+            return TypedResults.NoContent();
+        }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
     }
 
-    public async Task TenantDelete(IDispatcher sender, Guid id)
+    public async Task<Results<NoContent, ForbidHttpResult>> TenantDelete(IDispatcher sender, Guid id, CancellationToken cancellationToken = default)
     {
-        await sender.Send(new TenantDeleteCommand(id));
+        try
+        {
+            await sender.Send(new TenantDeleteCommand(id), cancellationToken);
+            return TypedResults.NoContent();
+        }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
     }
 
     public async Task<Results<Ok<PagedList<TenantPagedListDto>>, BadRequest>> TenantPagedList(IDispatcher sender, TenantPagedListQuery parameter, CancellationToken cancellationToken = default)
@@ -54,19 +64,27 @@ public class Tenants : EndpointGroupBase
 
     public async Task<Results<Ok<TenantGetByIdDto>, NotFound>> TenantGetById([FromServices] IDispatcher sender, Guid id, CancellationToken cancellationToken = default)
     {
-        var res = await sender.Query(new TenantGetByIdQuery(id), cancellationToken);
-        return TypedResults.Ok(res);
+        try
+        {
+            var res = await sender.Query(new TenantGetByIdQuery(id), cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        catch (KeyNotFoundException) { return TypedResults.NotFound(); }
     }
     public async Task<Results<Created<Guid>, BadRequest>> TenantCreate(IDispatcher sender, TenantCreateCommand parameter, CancellationToken cancellationToken = default)
     {
         var res = await sender.Send(parameter, cancellationToken);
         return TypedResults.Created(res.ToString(), res);
     }
-    public async Task<NoContent> TenantUpdate([FromServices] IDispatcher sender, [FromRoute] Guid id, TenantUpdateCommand parameter, CancellationToken cancellationToken = default)
+    public async Task<Results<NoContent, ForbidHttpResult>> TenantUpdate([FromServices] IDispatcher sender, [FromRoute] Guid id, TenantUpdateCommand parameter, CancellationToken cancellationToken = default)
     {
         parameter.Id = id;
-        await sender.Send(parameter, cancellationToken);
-        return TypedResults.NoContent();
+        try
+        {
+            await sender.Send(parameter, cancellationToken);
+            return TypedResults.NoContent();
+        }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
     }
 
 

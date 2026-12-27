@@ -2,6 +2,7 @@
 using Application.Shared.Models;
 using Modules.System.Identity.Application.Features.Users.Queries;
 using Modules.System.Identity.Web.Util;
+using Modules.System.Identity.Domain.Entities;
 
 
 namespace Modules.System.Identity.Web.Endpoints;
@@ -115,8 +116,12 @@ public class Users : EndpointGroupBase
 
     public async Task<Results<Ok<UserGetByIdDto>, NotFound>> UserGetById([FromServices] IDispatcher sender, Guid id, CancellationToken cancellationToken = default)
     {
-        var res = await sender.Query(new UserGetByIdQuery(id), cancellationToken);
-        return TypedResults.Ok(res);
+        try
+        {
+            var res = await sender.Query(new UserGetByIdQuery(id, UserType.Tenant), cancellationToken);
+            return TypedResults.Ok(res);
+        }
+        catch (KeyNotFoundException) { return TypedResults.NotFound(); }
     }
     // FR-14B-1: the legacy CQRS command accepts arbitrary TenantId and/or
     // password changes. Never dispatch it through a System endpoint.

@@ -3,6 +3,7 @@ using Application.Shared.Abstractions.Messaging;
 using Application.Shared.Models;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
+using Modules.System.Identity.Infrastructure.Persistence;
 
 namespace Modules.System.Identity.Application.Features.Tenants.Queries
 {
@@ -17,6 +18,7 @@ namespace Modules.System.Identity.Application.Features.Tenants.Queries
         public Guid? Logo { get; set; }
         public string Slug { get; init; }
         public bool IsActive { get; init; }
+        public bool IsMaster { get; init; }
 
         public static IQueryable<Tenant> Apply(IQueryable<Tenant> query, string text)
         {
@@ -25,7 +27,9 @@ namespace Modules.System.Identity.Application.Features.Tenants.Queries
 
         public void Mapping(Profile profile)
         {
-            profile.CreateMap<Tenant, TenantPagedListDto>();
+            var masterId = DefaultSeedData.MasterTenantId;
+            profile.CreateMap<Tenant, TenantPagedListDto>()
+                .ForMember(x => x.IsMaster, opt => opt.MapFrom(x => x.Id == masterId));
         }
     }
     public class TenantPagedListQueryHandler(IIdentityDbContext dbContext, IMapper mapper) : IQueryHandler<TenantPagedListQuery, PagedList<TenantPagedListDto>>
