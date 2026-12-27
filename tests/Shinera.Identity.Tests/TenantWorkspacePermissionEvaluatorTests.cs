@@ -31,6 +31,7 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
             { IsActive = true, RowVersion = [1] });
         var pagePermission = AddPermission(db, Members);
         var branchPermission = AddPermission(db, Branches);
+        var rolesPermission = AddPermission(db, TenantWorkspacePermissionCatalog.RolesRead);
         var localRole = new Role(tenantId, "Manager", null)
             { Scope = RoleScope.Tenant, RowVersion = [1] };
         var foreignRole = new Role(foreignId, "Foreign Manager", null)
@@ -48,6 +49,8 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         Assert.True(await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, Branches, default));
         AssertForbidden(await TenantWorkspace.GetMembers(
             current, db, new DefaultHttpContext()));
+        AssertForbidden(await TenantWorkspace.GetRoles(
+            current, db, new DefaultHttpContext()));
         Assert.IsType<Ok<TenantWorkspace.WorkspaceBranchDto>>(await TenantWorkspace.CreateBranch(
             current, db, new DefaultHttpContext(),
             new TenantWorkspace.BranchWriteRequest("North", "Tehran", "North street", null), default));
@@ -62,6 +65,15 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         Assert.Equal(1, page.Value!.TotalCount);
         Assert.Single(page.Value.Items);
         Assert.False(page.Value.HasNext);
+
+        db.RolePermissions.Add(new RolePermission(tenantId, localRole.Id, rolesPermission.Id)
+            { RowVersion = [1] });
+        await db.SaveChangesAsync();
+        var roles = Assert.IsType<Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceRoleDto>>>(
+            await TenantWorkspace.GetRoles(current, db, new DefaultHttpContext()));
+        Assert.Equal(1, roles.Value!.TotalCount);
+        Assert.Equal(localRole.Id, Assert.Single(roles.Value.Items).Id);
+        Assert.False(roles.Value.HasNext);
     }
 
     [Fact]
