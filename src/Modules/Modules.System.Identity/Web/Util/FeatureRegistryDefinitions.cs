@@ -217,6 +217,8 @@ public static class FeatureRegistryDefinitions
             null, UiResourceType.ACTION, "MENU-MANAGEMENT.DELETE", true),
         new("system.menu-management", "system.menu-management.action.reorder", "مرتب‌سازی منو",
             null, UiResourceType.ACTION, "MENU-MANAGEMENT.REORDER", true),
+        new("system.control-tower", "system.control-tower.action.read-trace", "مشاهده ردیابی",
+            null, UiResourceType.ACTION, "CONTROL-TOWER.TRACES.READ", false),
         new("system.feature-registry", "system.feature-registry.action.apply", "اعمال رجیستری",
             null, UiResourceType.ACTION, "FEATURE-REGISTRY.APPLY", true),
         new("system.roles", "system.roles.action.delete", "حذف",

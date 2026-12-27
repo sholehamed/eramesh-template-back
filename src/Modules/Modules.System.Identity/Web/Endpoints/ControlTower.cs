@@ -28,8 +28,15 @@ public sealed class ControlTower : EndpointGroupBase
                     "SYSTEM.CONTROL-TOWER.TRACE-DETAIL", "control-tower",
                     "CONTROL-TOWER.TRACES.READ", "Read sanitized trace");
                 e.RequireRateLimiting("control-tower-trace-read");
+                e.Produces<FoundationTempoTraceReader.Trace>(StatusCodes.Status200OK);
+                e.Produces<TraceLookupState>(StatusCodes.Status400BadRequest);
+                e.Produces<TraceLookupState>(StatusCodes.Status404NotFound);
+                e.Produces(StatusCodes.Status403Forbidden);
+                e.ProducesProblem(StatusCodes.Status503ServiceUnavailable);
             });
     }
+
+    public sealed record TraceLookupState(string State);
 
     public static async Task<IResult> ReadTraceAsync(
         string traceId, HttpContext http, ITenantContext current,
@@ -79,9 +86,9 @@ public sealed class ControlTower : EndpointGroupBase
         return response.State switch
         {
             FoundationTempoTraceReader.ReadState.Invalid =>
-                TypedResults.BadRequest(new { state = "InvalidTraceId" }),
+                TypedResults.BadRequest(new TraceLookupState("InvalidTraceId")),
             FoundationTempoTraceReader.ReadState.Missing =>
-                TypedResults.NotFound(new { state = "NotRetained" }),
+                TypedResults.NotFound(new TraceLookupState("NotRetained")),
             FoundationTempoTraceReader.ReadState.Unavailable =>
                 TypedResults.Problem(statusCode: 503,
                     title: "Telemetry unavailable", detail: "Trace store is not available."),

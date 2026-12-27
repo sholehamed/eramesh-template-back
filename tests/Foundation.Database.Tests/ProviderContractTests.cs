@@ -2296,6 +2296,27 @@ public sealed class ProviderContractTests
             await db.SaveChangesAsync();
             Assert.False(await Allowed("system.roles.create"));
 
+            // The new Control Tower action is independently revocable and defaults inactive.
+            var traceUi = await db.UiResources.SingleAsync(x => x.Key == "system.control-tower.action.read-trace");
+            Assert.False(traceUi.IsActive);
+            var towerRead = await db.Permissions.SingleAsync(x => x.Code == "CONTROL-TOWER.READ");
+            var traceRead = await db.Permissions.SingleAsync(x => x.Code == "CONTROL-TOWER.TRACES.READ");
+            db.UserPermissions.AddRange(new[] { towerRead, traceRead }.Select(p => new UserPermission(Guid.NewGuid())
+            {
+                TenantId = master.Id, UserId = actor.Id, PermissionId = p.Id, IsGranted = true
+            }));
+            await db.SaveChangesAsync();
+            Assert.True(await Allowed("system.control-tower"));
+            Assert.False(await Allowed("system.control-tower.action.read-trace"));
+            traceUi.IsActive = true;
+            await db.SaveChangesAsync();
+            Assert.True(await Allowed("system.control-tower.action.read-trace"));
+            var traceGrant = await db.UserPermissions.IgnoreQueryFilters(["tenant"])
+                .SingleAsync(x => x.UserId == actor.Id && x.PermissionId == traceRead.Id);
+            traceGrant.IsGranted = false;
+            await db.SaveChangesAsync();
+            Assert.False(await Allowed("system.control-tower.action.read-trace"));
+
             // Legacy sync must not create aliases for Registry-owned endpoints.
             var resource = await db.Resources.SingleAsync(x => x.Code == "roles");
             Microsoft.AspNetCore.Routing.RouteEndpoint Endpoint(string route, bool registered)
