@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -56,7 +57,7 @@ public static class TenantGroupLifecycleWriter
     public static async Task<bool> CanWriteAsync(
         ITenantContext current, IdentityDbContext db, string action, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() ||
+        if (!TenantSecuritySql.Supports(db) ||
             current.IsSystemContext || current.UserId is not Guid userId ||
             userId == Guid.Empty || current.ActiveTenantId is not Guid tenantId ||
             tenantId == Guid.Empty || current.HomeTenantId != tenantId ||
@@ -185,13 +186,6 @@ public static class TenantGroupLifecycleWriter
         if (db.Database.CurrentTransaction is null ||
             action is not ("create" or "update" or "state"))
             throw new InvalidOperationException("Tenant Group audit requires SQL transaction.");
-        var id = Guid.NewGuid();
-        return db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantGroupChangeAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[GroupId],[Action],
-                 [PreviousName],[CurrentName],[PreviousActive],[CurrentActive])
-            VALUES ({id},{tenantId},{actor},{group.Id},{action},
-                    {previousName},{group.Name},{previousActive},{group.IsActive})
-            """, ct);
+        return TenantSecuritySql.RecordGroupChangeAsync(db, tenantId, actor, group.Id, action, previousName, group.Name, previousActive, group.IsActive, ct);
     }
 }

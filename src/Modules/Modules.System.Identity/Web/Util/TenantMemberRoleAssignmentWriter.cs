@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
 
@@ -25,7 +26,7 @@ public static class TenantMemberRoleAssignmentWriter
     public static async Task<bool> CanManageAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -127,8 +128,8 @@ public static class TenantMemberRoleAssignmentWriter
         ReplaceRequest? request, CancellationToken ct = default,
         TrustedTenantWriteScope? intentScope = null)
     {
-        if (!db.Database.IsSqlServer())
-            throw new InvalidOperationException("Tenant member role writes require SQL Server.");
+        if (!TenantSecuritySql.Supports(db))
+            throw new InvalidOperationException("Tenant member role writes require a supported relational provider.");
 
         if (!await CanManageAsync(current, db, ct) ||
             !await CanEditTargetAsync(current, db, userId, ct))
@@ -204,12 +205,7 @@ public static class TenantMemberRoleAssignmentWriter
 
             // The User RowVersion serializes the ENTIRE member UserRole set.
             // Even competing requests with non-overlapping role lists conflict.
-            var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Users] SET [ConcurrencyStamp] = [ConcurrencyStamp]
-                WHERE [Id] = {userId} AND [TenantId] = {tenantId}
-                    AND [UserType] = {(byte)UserType.Tenant} AND [IsActive] = {true}
-                    AND [RowVersion] = {expected}
-                """, ct);
+            var changed = await TenantSecuritySql.TouchAsync(db, TenantSecuritySql.Target.Member, userId, tenantId, expected, ct);
             if (changed != 1)
                 throw new TenantMemberRoleConflictException("Member version changed.");
 
@@ -246,11 +242,6 @@ public static class TenantMemberRoleAssignmentWriter
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Tenant member role audit requires SQL transaction.");
-        var id = Guid.NewGuid();
-        return db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [dbo].[TenantMemberRoleAuditEntries]
-                ([Id],[TenantId],[ActorUserId],[TargetUserId],[RoleId],[RoleName],[Action])
-            VALUES ({id},{tenantId},{actor},{userId},{roleId},{roleName},{action})
-            """, ct);
+        return TenantSecuritySql.RecordMemberRoleAsync(db, tenantId, actor, userId, roleId, roleName, action, ct);
     }
 }

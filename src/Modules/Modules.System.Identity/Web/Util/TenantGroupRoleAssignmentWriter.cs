@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
 
@@ -12,7 +13,7 @@ public sealed class TenantGroupRoleValidationException(string message) : Excepti
 public sealed class TenantGroupRoleConflictException(string message) : Exception(message);
 
 /// <summary>
-/// Exact-pair Owner-only GroupRole mutations. Each change holds a SQL Server
+/// Exact-pair Owner-only GroupRole mutations. Each change holds a provider
 /// serializable transaction, CASes the Group RowVersion, writes only its
 /// (GroupId, RoleId) pair in a temporary reviewed storage intent, and audits
 /// the grant/revoke atomically. No bulk replacement or OWNER role assignment.
@@ -28,7 +29,7 @@ public static class TenantGroupRoleAssignmentWriter
     public static async Task<bool> CanManageAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -191,11 +192,7 @@ public static class TenantGroupRoleAssignmentWriter
 
             // Serialize with Group lifecycle and UserGroup mutations, including
             // writes for other roles/members, using a single Group RowVersion.
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Groups] SET [Description] = [Description]
-                WHERE [Id] = {groupId} AND [TenantId] = {tenantId}
-                    AND [RowVersion] = {expected}
-                """, ct);
+            var affected = await TenantSecuritySql.TouchAsync(db, TenantSecuritySql.Target.Group, groupId, tenantId, expected, ct);
             if (affected != 1)
                 throw new TenantGroupRoleConflictException("Group edited concurrently.");
 
@@ -211,14 +208,8 @@ public static class TenantGroupRoleAssignmentWriter
                 await db.SaveChangesAsync(ct);
             }
 
-            var auditId = Guid.NewGuid();
             var action = request.Assigned ? "grant" : "revoke";
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantGroupRoleAuditEntries]
-                    ([Id],[TenantId],[ActorUserId],[GroupId],[RoleId],[RoleName],[Action])
-                VALUES ({auditId},{tenantId},{current.UserId!.Value},
-                    {groupId},{roleId},{role.Name},{action})
-                """, ct);
+            await TenantSecuritySql.RecordGroupRoleAsync(db, tenantId, current.UserId!.Value, groupId, roleId, role.Name, action, ct);
             var next = await db.Groups.AsNoTracking()
                 .Where(g => g.Id == groupId && g.TenantId == tenantId)
                 .Select(g => g.RowVersion).SingleAsync(ct);

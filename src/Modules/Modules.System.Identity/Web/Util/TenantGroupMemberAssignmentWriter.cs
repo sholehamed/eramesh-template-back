@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
 
@@ -28,7 +29,7 @@ public static class TenantGroupMemberAssignmentWriter
     public static async Task<bool> CanManageAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || current.IsSystemContext ||
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
             current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
             current.HomeTenantId != tenantId ||
@@ -174,11 +175,7 @@ public static class TenantGroupMemberAssignmentWriter
 
             // Serialize against all other Group membership and lifecycle
             // changes, even writes affecting another member in this Group.
-            var affected = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE [dbo].[Groups] SET [Description] = [Description]
-                WHERE [Id] = {groupId} AND [TenantId] = {tenantId}
-                    AND [RowVersion] = {expected}
-                """, ct);
+            var affected = await TenantSecuritySql.TouchAsync(db, TenantSecuritySql.Target.Group, groupId, tenantId, expected, ct);
             if (affected != 1)
                 throw new TenantGroupMemberConflictException("Group changed concurrently.");
 
@@ -195,14 +192,8 @@ public static class TenantGroupMemberAssignmentWriter
                 await db.SaveChangesAsync(ct);
             }
 
-            var auditId = Guid.NewGuid();
             var action = request.Assigned ? "grant" : "revoke";
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO [dbo].[TenantGroupMembershipAuditEntries]
-                    ([Id],[TenantId],[ActorUserId],[GroupId],[TargetUserId],[Action])
-                VALUES ({auditId},{tenantId},{current.UserId!.Value},
-                    {groupId},{userId},{action})
-                """, ct);
+            await TenantSecuritySql.RecordGroupMemberAsync(db, tenantId, current.UserId!.Value, groupId, userId, action, ct);
             var next = await db.Groups.AsNoTracking()
                 .Where(g => g.Id == groupId && g.TenantId == tenantId)
                 .Select(g => g.RowVersion).SingleAsync(ct);

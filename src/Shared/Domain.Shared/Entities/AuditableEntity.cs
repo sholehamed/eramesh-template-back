@@ -32,14 +32,14 @@ namespace Domain.Shared.Entities
         {
             CreatedBy = userId;
             CreatedByIp = ip;
-            CreatedAt = DateTime.Now;
+            CreatedAt = DateTime.UtcNow;
         }
 
         public void Modify(Guid userId, string ip)
         {
             LastModifiedBy = userId;
             LastModifiedByIp = ip;
-            LastModifiedAt = DateTime.Now;
+            LastModifiedAt = DateTime.UtcNow;
         }
     }
 }
