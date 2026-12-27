@@ -1,10 +1,10 @@
 using Infrastructure.Shared.Observability;
 using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
+using static Modules.System.Identity.Infrastructure.Persistence.TenantUsageCommands;
 
 namespace Modules.System.Identity.Web.Util;
 
@@ -17,7 +17,7 @@ public sealed record TenantUsageResult(bool Ok, string Code,
 
 /// <summary>
 /// FR-17D-2: atomic, tenant-scoped PeriodQuota consumption and CountLimit
-/// guards using transaction-owned SQL Server application locks.
+/// guards using transaction-owned database locks.
 /// IMPORTANT: this is infrastructure, NOT a user authorization/entitlement
 /// endpoint. Callers MUST validate active paid entitlement and delegated
 /// permission before calling, and mutate business data in the SAME serializable
@@ -26,6 +26,8 @@ public sealed record TenantUsageResult(bool Ok, string Code,
 public sealed class TenantAtomicUsageService(
     IdentityDbContext db, ITenantContext tenantContext)
 {
+    private readonly TenantUsageCommands storage = new(db);
+
     private TenantUsageResult? ValidateTransaction(out Guid tenantId, out Guid actor)
     {
         tenantId = Guid.Empty;
@@ -40,9 +42,7 @@ public sealed class TenantAtomicUsageService(
 
         tenantId = current;
         actor = user;
-        if (!db.Database.IsSqlServer() ||
-            db.Database.CurrentTransaction?.GetDbTransaction() is not SqlTransaction tx ||
-            tx.IsolationLevel != IsolationLevel.Serializable)
+        if (!storage.HasSerializableTransaction)
             return new(false, "serializable_sql_transaction_required");
         return null;
     }
@@ -75,43 +75,6 @@ public sealed class TenantAtomicUsageService(
                    allowance.IntegerValue is >= 0);
     }
 
-    private SqlCommand Command(string sql, Guid tenantId, string code,
-        DateTime startUtc, string? operationKey = null)
-    {
-        var cmd = new SqlCommand(sql,
-            (SqlConnection)db.Database.GetDbConnection(),
-            (SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction());
-        cmd.Parameters.Add("@tenant", SqlDbType.UniqueIdentifier).Value = tenantId;
-        cmd.Parameters.Add("@code", SqlDbType.NVarChar, 150).Value = code;
-        cmd.Parameters.Add("@start", SqlDbType.DateTime2).Value = startUtc;
-        if (operationKey is not null)
-            cmd.Parameters.Add("@operation", SqlDbType.NVarChar, 128).Value = operationKey;
-        return cmd;
-    }
-
-    private async Task<bool> LockAsync(Guid tenantId, string code,
-        DateTime? periodStartUtc, CancellationToken ct)
-    {
-        // SQL Server sp_getapplock hashes resource names to lock resources,
-        // serializing all cooperating writers across different DbContexts.
-        var key = (periodStartUtc.HasValue ? "quota:" : "count:") +
-                  tenantId.ToString("N") + ":" + code.ToLowerInvariant() +
-                  (periodStartUtc.HasValue
-                      ? ":" + periodStartUtc.Value.ToString("yyyyMMddHHmmssfffffff",
-                          global::System.Globalization.CultureInfo.InvariantCulture)
-                      : "");
-        if (key.Length > 255) return false;
-        await using var cmd = new SqlCommand(
-            "DECLARE @result int; EXEC @result = sys.sp_getapplock " +
-            "@Resource=@lockName, @LockMode=N'Exclusive', " +
-            "@LockOwner=N'Transaction', @LockTimeout=10000; SELECT @result;",
-            (SqlConnection)db.Database.GetDbConnection(),
-            (SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction());
-        cmd.Parameters.Add("@lockName", SqlDbType.NVarChar, 255).Value = key;
-        var result = await SourceOwnedSqlTrace.ExecuteScalarAsync(cmd, ct);
-        return result is int codeValue && codeValue >= 0;
-    }
-
     private async Task<bool> TenantIsActiveAsync(Guid tenantId, CancellationToken ct)
         => await db.Tenants.AsNoTracking()
             .AnyAsync(x => x.Id == tenantId && x.IsActive, ct);
@@ -136,7 +99,7 @@ public sealed class TenantAtomicUsageService(
             return new(false, "invalid_count_contract");
         if (!await TenantIsActiveAsync(tenantId, ct))
             return new(false, "tenant_inactive");
-        if (!await LockAsync(tenantId, definition.Code, null, ct))
+        if (!await storage.LockAsync(tenantId, definition.Code, null, ct))
             return new(false, "count_lock_unavailable");
 
         // The callback must query authoritative business state through the
@@ -179,18 +142,15 @@ public sealed class TenantAtomicUsageService(
         if (periodStartUtc.Kind != DateTimeKind.Utc ||
             periodEndUtc.Kind != DateTimeKind.Utc ||
             periodStartUtc > now || periodEndUtc <= now ||
-            periodEndUtc <= periodStartUtc)
+            periodEndUtc <= periodStartUtc ||
+            !storage.SupportsPeriodPrecision(periodStartUtc) || !storage.SupportsPeriodPrecision(periodEndUtc))
             return new(false, "invalid_current_period");
         if (!await TenantIsActiveAsync(tenantId, ct))
             return new(false, "tenant_inactive");
-        if (!await LockAsync(tenantId, definition.Code, periodStartUtc, ct))
+        if (!await storage.LockAsync(tenantId, definition.Code, periodStartUtc, ct))
             return new(false, "quota_lock_unavailable");
 
-        await using (var replay = Command("""
-            SELECT EventKind, Units FROM dbo.TenantUsageEvents WITH (UPDLOCK, HOLDLOCK)
-            WHERE TenantId=@tenant AND CapabilityCode=@code
-              AND PeriodStartUtc=@start AND OperationKey=@operation;
-            """, tenantId, definition.Code, periodStartUtc, operationKey))
+        await using (var replay = storage.Command(TenantUsageCommands.Operation.ReadEvents, tenantId, definition.Code, periodStartUtc, operationKey))
         {
             var consumed = (long?)null;
             var reversed = false;
@@ -213,11 +173,7 @@ public sealed class TenantAtomicUsageService(
 
         long used = 0;
         DateTime? storedEnd = null;
-        await using (var balance = Command("""
-            SELECT ConsumedUnits, PeriodEndUtc
-            FROM dbo.TenantUsageBalances WITH (UPDLOCK, HOLDLOCK)
-            WHERE TenantId=@tenant AND CapabilityCode=@code AND PeriodStartUtc=@start;
-            """, tenantId, definition.Code, periodStartUtc))
+        await using (var balance = storage.Command(TenantUsageCommands.Operation.ReadBalance, tenantId, definition.Code, periodStartUtc))
         {
             await using var reader = await SourceOwnedSqlTrace.ExecuteReaderAsync(balance, ct);
             if (await reader.ReadAsync(ct))
@@ -244,35 +200,23 @@ public sealed class TenantAtomicUsageService(
 
         if (storedEnd is null)
         {
-            await using var create = Command("""
-                INSERT dbo.TenantUsageBalances
-                    (TenantId, CapabilityCode, PeriodStartUtc, PeriodEndUtc, ConsumedUnits)
-                VALUES (@tenant, @code, @start, @end, @next);
-                """, tenantId, definition.Code, periodStartUtc);
-            create.Parameters.Add("@end", SqlDbType.DateTime2).Value = periodEndUtc;
-            create.Parameters.Add("@next", SqlDbType.BigInt).Value = next;
-            await SourceOwnedSqlTrace.ExecuteNonQueryAsync(create, ct);
+            await using var create = storage.Command(TenantUsageCommands.Operation.CreateBalance, tenantId, definition.Code, periodStartUtc);
+            Add(create, "@end", DbType.DateTime2, periodEndUtc);
+            Add(create, "@next", DbType.Int64, next);
+            if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(create, ct) != 1)
+                return new(false, "usage_balance_missing");
         }
         else
         {
-            await using var update = Command("""
-                UPDATE dbo.TenantUsageBalances
-                SET ConsumedUnits=@next, UpdatedAtUtc=SYSUTCDATETIME()
-                WHERE TenantId=@tenant AND CapabilityCode=@code AND PeriodStartUtc=@start;
-                """, tenantId, definition.Code, periodStartUtc);
-            update.Parameters.Add("@next", SqlDbType.BigInt).Value = next;
+            await using var update = storage.Command(TenantUsageCommands.Operation.UpdateBalance, tenantId, definition.Code, periodStartUtc);
+            Add(update, "@next", DbType.Int64, next);
             if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(update, ct) != 1)
                 return new(false, "usage_balance_missing");
         }
-        await using (var write = Command("""
-            INSERT dbo.TenantUsageEvents
-                (TenantId, CapabilityCode, PeriodStartUtc,
-                 OperationKey, EventKind, Units, ActorUserId)
-            VALUES (@tenant, @code, @start, @operation, N'Consume', @units, @actor);
-            """, tenantId, definition.Code, periodStartUtc, operationKey))
+        await using (var write = storage.Command(TenantUsageCommands.Operation.AppendConsume, tenantId, definition.Code, periodStartUtc, operationKey))
         {
-            write.Parameters.Add("@units", SqlDbType.BigInt).Value = units;
-            write.Parameters.Add("@actor", SqlDbType.UniqueIdentifier).Value = actor;
+            Add(write, "@units", DbType.Int64, units);
+            Add(write, "@actor", DbType.Guid, actor);
             await SourceOwnedSqlTrace.ExecuteNonQueryAsync(write, ct);
         }
         return new(true, "consumed", next,
@@ -293,22 +237,18 @@ public sealed class TenantAtomicUsageService(
         if (string.IsNullOrWhiteSpace(capabilityCode) ||
             capabilityCode.Length > 150 ||
             periodStartUtc.Kind != DateTimeKind.Utc ||
+            !storage.SupportsPeriodPrecision(periodStartUtc) ||
             string.IsNullOrWhiteSpace(operationKey) ||
             operationKey.Length is < 8 or > 128)
             return new(false, "invalid_reversal");
         if (!await TenantIsActiveAsync(tenantId, ct))
             return new(false, "tenant_inactive");
-        if (!await LockAsync(tenantId, capabilityCode, periodStartUtc, ct))
+        if (!await storage.LockAsync(tenantId, capabilityCode, periodStartUtc, ct))
             return new(false, "quota_lock_unavailable");
 
         long? consumed = null;
         var reversed = false;
-        await using (var read = Command("""
-            SELECT EventKind, Units
-            FROM dbo.TenantUsageEvents WITH (UPDLOCK, HOLDLOCK)
-            WHERE TenantId=@tenant AND CapabilityCode=@code
-              AND PeriodStartUtc=@start AND OperationKey=@operation;
-            """, tenantId, capabilityCode, periodStartUtc, operationKey))
+        await using (var read = storage.Command(TenantUsageCommands.Operation.ReadEvents, tenantId, capabilityCode, periodStartUtc, operationKey))
         {
             await using var reader = await SourceOwnedSqlTrace.ExecuteReaderAsync(read, ct);
             while (await reader.ReadAsync(ct))
@@ -320,26 +260,16 @@ public sealed class TenantAtomicUsageService(
         if (!consumed.HasValue) return new(false, "consume_event_missing");
         if (reversed) return new(true, "already_reversed");
 
-        await using (var update = Command("""
-            UPDATE dbo.TenantUsageBalances
-            SET ConsumedUnits=ConsumedUnits-@units, UpdatedAtUtc=SYSUTCDATETIME()
-            WHERE TenantId=@tenant AND CapabilityCode=@code
-              AND PeriodStartUtc=@start AND ConsumedUnits>=@units;
-            """, tenantId, capabilityCode, periodStartUtc))
+        await using (var update = storage.Command(TenantUsageCommands.Operation.ReverseBalance, tenantId, capabilityCode, periodStartUtc))
         {
-            update.Parameters.Add("@units", SqlDbType.BigInt).Value = consumed.Value;
+            Add(update, "@units", DbType.Int64, consumed.Value);
             if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(update, ct) != 1)
                 return new(false, "usage_balance_inconsistent");
         }
-        await using (var write = Command("""
-            INSERT dbo.TenantUsageEvents
-                (TenantId, CapabilityCode, PeriodStartUtc,
-                 OperationKey, EventKind, Units, ActorUserId)
-            VALUES (@tenant, @code, @start, @operation, N'Reverse', @units, @actor);
-            """, tenantId, capabilityCode, periodStartUtc, operationKey))
+        await using (var write = storage.Command(TenantUsageCommands.Operation.AppendReverse, tenantId, capabilityCode, periodStartUtc, operationKey))
         {
-            write.Parameters.Add("@units", SqlDbType.BigInt).Value = consumed.Value;
-            write.Parameters.Add("@actor", SqlDbType.UniqueIdentifier).Value = actor;
+            Add(write, "@units", DbType.Int64, consumed.Value);
+            Add(write, "@actor", DbType.Guid, actor);
             await SourceOwnedSqlTrace.ExecuteNonQueryAsync(write, ct);
         }
         return new(true, "reversed");

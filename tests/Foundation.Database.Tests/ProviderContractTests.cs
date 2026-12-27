@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
+using Modules.System.Identity.Web.Util;
 using Modules.System.FileStorage.Domain.Common;
 using Modules.System.FileStorage.Domain.Entities;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
@@ -529,6 +530,376 @@ public sealed class ProviderContractTests
         }
         finally
         {
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private static readonly ResourceContract[] Sources =
+    [
+        new("appointments", "bookings", ModuleProductClass.Commercial,
+            ["APPOINTMENTS.READ", "APPOINTMENTS.CREATE"])
+    ];
+
+    private static readonly CapabilityContract[] Definitions =
+    [
+        new("appointments.monthly", "appointments", "bookings",
+            CapabilityKind.PeriodQuota, CapabilityValueKind.Integer,
+            CapabilityMergePolicy.Override, QuotaPeriodCadence.MonthlyAnniversary),
+        new("appointments.unlimited", "appointments", "bookings",
+            CapabilityKind.PeriodQuota, CapabilityValueKind.Integer,
+            CapabilityMergePolicy.Override, QuotaPeriodCadence.SubscriptionTerm),
+        new("appointments.no-cadence", "appointments", "bookings",
+            CapabilityKind.PeriodQuota, CapabilityValueKind.Integer,
+            CapabilityMergePolicy.Override),
+        new("appointments.max-active", "appointments", "bookings",
+            CapabilityKind.CountLimit, CapabilityValueKind.Integer,
+            CapabilityMergePolicy.Override)
+    ];
+
+    private static TenantContext Context(Guid user, Guid tenant)
+    {
+        var current = new TenantContext();
+        current.InitializeTenant(user, tenant, [tenant], [tenant], tenant);
+        return current;
+    }
+
+    [Fact]
+    public async Task Usage_service_and_projection_share_real_provider_contract()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            var a = new Tenant { Name = "Usage A", Slug = "usage-a-" + Guid.NewGuid().ToString("N") };
+            var b = new Tenant { Name = "Usage B", Slug = "usage-b-" + Guid.NewGuid().ToString("N") };
+            var notSubscribed = new Tenant {
+                Name = "Usage C", Slug = "usage-c-" + Guid.NewGuid().ToString("N") };
+            var module = new Module("appointments", "Appointments", null, 0);
+            var bookings = new Resource(module.Id, "bookings", "Bookings", null, 0);
+            var plan = new CatalogPlan { Code = "usage-test", Name = "Usage Test" };
+            var version = new CatalogPlanVersion {
+                PlanId = plan.Id, VersionNumber = 1, DisplayTitle = "Usage Test", Status = "Draft" };
+            var now = DateTime.UtcNow;
+            // Deliberate six-digit fraction: exact for datetime2/timestamptz, not legacy datetime.
+            now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond + 1234560, DateTimeKind.Utc);
+            var starts = now.AddDays(-2);
+            var ends = now.AddMonths(2);
+
+            db.Tenants.AddRange(a, b, notSubscribed);
+            db.Modules.Add(module);
+            db.Resources.Add(bookings);
+            db.CatalogPlans.Add(plan);
+            db.CatalogPlanVersions.Add(version);
+            db.CatalogPlanVersionModules.Add(new CatalogPlanVersionModule
+                { PlanVersionId = version.Id, ModuleId = module.Id });
+
+            foreach (var definition in Definitions)
+            {
+                var entity = new CatalogCapabilityDefinition
+                {
+                    Code = definition.Code, Title = definition.Code,
+                    ModuleId = module.Id, ResourceId = bookings.Id,
+                    Kind = definition.Kind.ToString(),
+                    ValueKind = definition.ValueKind.ToString(),
+                    MergePolicy = definition.MergePolicy.ToString()
+                };
+                db.CatalogCapabilityDefinitions.Add(entity);
+                db.CatalogPlanVersionCapabilityValues.Add(
+                    new CatalogPlanVersionCapabilityValue
+                    {
+                        PlanVersionId = version.Id,
+                        CapabilityDefinitionId = entity.Id,
+                        IntegerValue = definition.Code switch
+                        {
+                            "appointments.monthly" => 5,
+                            "appointments.max-active" => 2,
+                            "appointments.no-cadence" => 9,
+                            _ => null
+                        },
+                        IsUnlimited = definition.Code == "appointments.unlimited"
+                    });
+            }
+            db.CatalogPlanPriceOffers.Add(new CatalogPlanPriceOffer
+            {
+                PlanVersionId = version.Id, BillingCycle = "monthly",
+                Currency = "IRR", Amount = 200000
+            });
+            // Explicit UTC fixture audit fields: production audit conversion is a separate concern.
+            foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added))
+                if (entry.Metadata.FindProperty("CreatedAt") is not null)
+                    entry.Property("CreatedAt").CurrentValue = now;
+            await db.SaveChangesAsync();
+            version.Status = "Published";
+            version.PublishedAtUtc = now.AddDays(-5);
+            version.ContentFingerprint = new string('d', 64);
+            // Explicit UTC fixture audit fields: production audit conversion is a separate concern.
+            foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added))
+                if (entry.Metadata.FindProperty("CreatedAt") is not null)
+                    entry.Property("CreatedAt").CurrentValue = now;
+            await db.SaveChangesAsync();
+
+            static User UserFor(Tenant tenant)
+            {
+                var id = Guid.NewGuid();
+                return new User(id, tenant.Id, "meter-" + id.ToString("N"),
+                    null, "Meter", "Tester", UserType.Tenant)
+                {
+                    PasswordHash = "test-only",
+                    NormalizedUserName = "METER-" + id.ToString("N").ToUpperInvariant()
+                };
+            }
+            var actorA = UserFor(a);
+            var actorB = UserFor(b);
+            db.Users.AddRange(actorA, actorB);
+
+            foreach (var tenant in new[] { a, b })
+            {
+                var order = new TenantPlanOrder
+                {
+                    TenantId = tenant.Id, PlanVersionId = version.Id,
+                    Status = "Settled", BillingCycle = "monthly", Currency = "IRR",
+                    GrossAmount = 200000m, DiscountAmount = 0m, NetAmount = 200000m,
+                    QuotedAtUtc = now.AddDays(-6),
+                    SettledAtUtc = now.AddDays(-5),
+                    SettlementKind = "ExternalManual",
+                    SettlementReference = "test-reviewed-" + tenant.Id.ToString("N"),
+                    IdempotencyKey = "meter-test-" + tenant.Id.ToString("N")
+                };
+                db.TenantPlanOrders.Add(order);
+                db.TenantSubscriptions.Add(new TenantSubscription
+                {
+                    TenantId = tenant.Id, PlanVersionId = version.Id,
+                    SourceOrderId = order.Id, Status = "Active",
+                    StartsAtUtc = starts, EndsAtUtc = ends,
+                    ActivatedAtUtc = now.AddDays(-4)
+                });
+            }
+            // Explicit UTC fixture audit fields: production audit conversion is a separate concern.
+            foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added))
+                if (entry.Metadata.FindProperty("CreatedAt") is not null)
+                    entry.Property("CreatedAt").CurrentValue = now;
+            await db.SaveChangesAsync();
+
+            var currentWindow = QuotaPeriodResolver.Resolve(
+                starts, ends, now, QuotaPeriodCadence.MonthlyAnniversary)!;
+
+            async Task<TenantUsageProjection> Read(Guid actor, Guid tenant)
+            {
+                var context = Context(actor, tenant);
+                await using var scoped = new IdentityDbContext(options.Options, context);
+                return await new TenantUsageProjectionReader(
+                    scoped, context, Sources, Definitions).ReadCurrentAsync(DateTime.UtcNow);
+            }
+
+            var emptyA = await Read(actorA.Id, a.Id);
+            Assert.Equal("Active", emptyA.Status);
+            Assert.DoesNotContain(emptyA.Items, x => x.Code == "unregistered");
+            var initial = Assert.Single(emptyA.Items,
+                x => x.Code == "appointments.monthly");
+            Assert.Equal("Measured", initial.State);
+            Assert.Equal("0", initial.CurrentUsage);
+            Assert.Equal("5", initial.Remaining);
+            Assert.Equal(currentWindow.StartUtc, initial.PeriodStartUtc);
+            Assert.Equal(currentWindow.EndUtc, initial.PeriodEndUtc);
+
+            async Task<TenantUsageResult> Charge(Guid actor, Guid tenant,
+                string key, long amount, string capability = "appointments.monthly")
+            {
+                var context = Context(actor, tenant);
+                await using var scoped = new IdentityDbContext(options.Options, context);
+                await using var tx = await scoped.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.Serializable);
+                var interval = capability == "appointments.unlimited"
+                    ? QuotaPeriodResolver.Resolve(starts, ends, DateTime.UtcNow,
+                        QuotaPeriodCadence.SubscriptionTerm)!
+                    : currentWindow;
+                var result = await new TenantAtomicUsageService(scoped, context)
+                    .ConsumeWithinTransactionAsync(
+                        new("appointments", "bookings", "APPOINTMENTS.CREATE",
+                            "APPOINTMENTS.BOOKINGS.CREATE", [capability]),
+                        Definitions.Single(x => x.Code == capability),
+                        capability == "appointments.unlimited"
+                            ? new(capability, null, null, true, [])
+                            : new(capability, null, 5, false, []),
+                        interval.StartUtc, interval.EndUtc,
+                        key, amount);
+                if (result.Ok) await tx.CommitAsync();
+                return result;
+            }
+
+            Assert.True((await Charge(actorA.Id, a.Id, "usage-a-request-001", 3)).Ok);
+            Assert.True((await Charge(actorB.Id, b.Id, "usage-b-request-001", 1)).Ok);
+            Assert.True((await Charge(actorA.Id, a.Id, "usage-a-unlimited-01", 7,
+                "appointments.unlimited")).Ok);
+
+            var replay = await Charge(actorA.Id, a.Id, "usage-a-request-001", 3);
+            Assert.Equal("already_consumed", replay.Code);
+            Assert.Equal("idempotency_conflict", (await Charge(actorA.Id, a.Id, "usage-a-request-001", 2)).Code);
+            Assert.Equal("limit_exceeded", (await Charge(actorA.Id, a.Id, "usage-a-over-limit", 3)).Code);
+
+            // The caller owns rollback of the complete business transaction.
+            var rollbackContext = Context(actorA.Id, a.Id);
+            await using (var scoped = new IdentityDbContext(options.Options, rollbackContext))
+            {
+                var service = new TenantAtomicUsageService(scoped, rollbackContext);
+                var operation = new ResourceOperationContract("appointments", "bookings", "APPOINTMENTS.CREATE",
+                    "APPOINTMENTS.BOOKINGS.CREATE", ["appointments.monthly"]);
+                var definition = Definitions.Single(x => x.Code == "appointments.monthly");
+                var allowance = new ResolvedCatalogCapability(definition.Code, null, 5, false, []);
+                Assert.Equal("serializable_sql_transaction_required", (await service.ConsumeWithinTransactionAsync(
+                    operation, definition, allowance, currentWindow.StartUtc, currentWindow.EndUtc, "rollback-charge", 1)).Code);
+                await using var tx = await scoped.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+                Assert.Equal("consumed", (await service.ConsumeWithinTransactionAsync(
+                    operation, definition, allowance, currentWindow.StartUtc, currentWindow.EndUtc, "rollback-charge", 1)).Code);
+                await tx.RollbackAsync();
+            }
+            Assert.Equal("3", Assert.Single((await Read(actorA.Id, a.Id)).Items,
+                x => x.Code == "appointments.monthly").CurrentUsage);
+
+            var aResult = await Read(actorA.Id, a.Id);
+            var am = Assert.Single(aResult.Items, x => x.Code == "appointments.monthly");
+            Assert.Equal("3", am.CurrentUsage);
+            Assert.Equal("2", am.Remaining);
+            Assert.False(am.IsUnlimited);
+            var au = Assert.Single(aResult.Items, x => x.Code == "appointments.unlimited");
+            Assert.Equal("7", au.CurrentUsage);
+            Assert.True(au.IsUnlimited);
+            Assert.Null(au.Limit);
+            Assert.Null(au.Remaining);
+            var count = Assert.Single(aResult.Items, x => x.Code == "appointments.max-active");
+            Assert.Equal("DomainCountUnavailable", count.State);
+            Assert.Equal("2", count.Limit);
+            Assert.Null(count.CurrentUsage);
+            Assert.Null(count.Remaining);
+            var noCadence = Assert.Single(aResult.Items, x => x.Code == "appointments.no-cadence");
+            Assert.Equal("PeriodNotConfigured", noCadence.State);
+            Assert.Null(noCadence.CurrentUsage);
+            Assert.Null(noCadence.PeriodStartUtc);
+
+            var bResult = await Read(actorB.Id, b.Id);
+            Assert.Equal("1", Assert.Single(bResult.Items,
+                x => x.Code == "appointments.monthly").CurrentUsage);
+            // In PostgreSQL SERIALIZABLE, waiting on an advisory lock does
+            // not refresh the original snapshot. Retry the WHOLE transaction
+            // on serialization/deadlock errors, never just a meter statement.
+            async Task<TenantUsageResult> Compete(string key)
+            {
+                for (var attempt = 0; ; attempt++)
+                {
+                    try { return await Charge(actorB.Id, b.Id, key, 4); }
+                    catch (PostgresException ex) when (attempt < 4 && (ex.SqlState is "40001" or "40P01"))
+                    { await Task.Delay(20 * (attempt + 1)); }
+                    catch (SqlException ex) when (attempt < 4 && ex.Number == 1205)
+                    { await Task.Delay(20 * (attempt + 1)); }
+                }
+            }
+
+            var contenders = await Task.WhenAll(
+                Task.Run(() => Compete("usage-b-race-01")), Task.Run(() => Compete("usage-b-race-02")));
+            Assert.Single(contenders, x => x.Ok);
+            Assert.Single(contenders, x => x.Code == "limit_exceeded");
+            Assert.Equal("5", Assert.Single((await Read(actorB.Id, b.Id)).Items,
+                x => x.Code == "appointments.monthly").CurrentUsage);
+
+            // CountLimit reads an authoritative table in the caller's transaction.
+            var countContext = Context(actorA.Id, a.Id);
+            await using (var scoped = new IdentityDbContext(options.Options, countContext))
+            {
+                var countDefinition = Definitions.Single(x => x.Code == "appointments.max-active");
+                var countOperation = new ResourceOperationContract("appointments", "bookings", "APPOINTMENTS.CREATE",
+                    "APPOINTMENTS.BOOKINGS.CREATE", [countDefinition.Code]);
+                var allowance = new ResolvedCatalogCapability(countDefinition.Code, null, 1, false, []);
+                var service = new TenantAtomicUsageService(scoped, countContext);
+                await using (var tx = await scoped.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
+                {
+                    var first = await service.CheckCountWithinTransactionAsync(countOperation, countDefinition, allowance, 1,
+                        ct => scoped.Branches.LongCountAsync(ct));
+                    Assert.True(first.Ok, first.Code);
+                    scoped.Branches.Add(new Branch { TenantId = a.Id, Name = "Usage branch", City = "Test",
+                        Address = "Test", IsMain = true, CreatedAt = now });
+                    await scoped.SaveChangesAsync();
+                    await tx.CommitAsync();
+                }
+                await using (var tx = await scoped.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
+                {
+                    Assert.Equal("limit_exceeded", (await service.CheckCountWithinTransactionAsync(
+                        countOperation, countDefinition, allowance, 1, ct => scoped.Branches.LongCountAsync(ct))).Code);
+                    await tx.RollbackAsync();
+                }
+            }
+
+            var cContext = Context(Guid.NewGuid(), notSubscribed.Id);
+            await using (var scoped = new IdentityDbContext(options.Options, cContext))
+            {
+                var unavailable = await new TenantUsageProjectionReader(
+                    scoped, cContext, Sources, Definitions).ReadCurrentAsync(now);
+                Assert.Equal("NotSubscribed", unavailable.Status);
+                Assert.Empty(unavailable.Items);
+            }
+
+            var reverseContext = Context(actorA.Id, a.Id);
+            await using (var scoped = new IdentityDbContext(options.Options, reverseContext))
+            {
+                var service = new TenantAtomicUsageService(scoped, reverseContext);
+                await using (var tx = await scoped.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
+                {
+                    Assert.Equal("reversed", (await service.ReverseWithinTransactionAsync(
+                        "appointments.monthly", currentWindow.StartUtc, "usage-a-request-001")).Code);
+                    await tx.CommitAsync();
+                }
+                await using (var tx = await scoped.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
+                {
+                    Assert.Equal("already_reversed", (await service.ReverseWithinTransactionAsync(
+                        "appointments.monthly", currentWindow.StartUtc, "usage-a-request-001")).Code);
+                    await tx.CommitAsync();
+                }
+            }
+            Assert.Equal("already_reversed", (await Charge(actorA.Id, a.Id, "usage-a-request-001", 3)).Code);
+            Assert.Equal("0", Assert.Single((await Read(actorA.Id, a.Id)).Items,
+                x => x.Code == "appointments.monthly").CurrentUsage);
+
+            // Any mismatched period definition is not reported as "0 used".
+            using (var connection = database.CreateConnection())
+            {
+                // Dapper's inferred SqlClient DateTime uses legacy datetime precision.
+                // Match the exact persisted period key, as the real adapter does.
+                var timestampType = database.Provider == DatabaseProvider.SqlServer
+                    ? System.Data.DbType.DateTime2 : System.Data.DbType.DateTime;
+                var parameters = new DynamicParameters();
+                parameters.Add("end", currentWindow.EndUtc.AddMinutes(1), timestampType);
+                parameters.Add("start", currentWindow.StartUtc, timestampType);
+                parameters.Add("tenant", a.Id, System.Data.DbType.Guid);
+                parameters.Add("code", "appointments.monthly", System.Data.DbType.String, size: 150);
+                Assert.Equal(1, await connection.ExecuteAsync(
+                    $"UPDATE {Q("TenantUsageBalances")} SET {Q("PeriodEndUtc")}=@end " +
+                    $"WHERE {Q("TenantId")}=@tenant AND {Q("CapabilityCode")}=@code AND {Q("PeriodStartUtc")}=@start",
+                    parameters));
+            }
+            var conflicted = await Read(actorA.Id, a.Id);
+            var item = Assert.Single(conflicted.Items,
+                x => x.Code == "appointments.monthly");
+            Assert.Equal("PeriodConflict", item.State);
+            Assert.Null(item.CurrentUsage);
+            Assert.Null(item.Remaining);
+
+            // Deleting the deployed code-owned Commercial manifest makes even
+            // previously settled license data unavailable to the projection.
+            var contextA = Context(actorA.Id, a.Id);
+            await using var production = new IdentityDbContext(options.Options, contextA);
+            var closed = await new TenantUsageProjectionReader(
+                production, contextA).ReadCurrentAsync(now);
+            Assert.NotEqual("Active", closed.Status);
+            Assert.Empty(closed.Items);
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
             await db.Database.EnsureDeletedAsync();
         }
     }
