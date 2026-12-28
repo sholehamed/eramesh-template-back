@@ -467,3 +467,8 @@ Backend PR #25 exact head `6c054e31c21d82d5df0933608c4a990d91b4c61d`: 8/8 succes
 ### F07.02 — Owner dashboard subscription summary
 
 - Backend #86 / frontend #69 merged after exact-head 8/8 and 6/6 green CI. Owner-only /subscription/me returns the immutable published (or previously published retired) plan version display title as presentation metadata; not proof of settlement and no entitlement rules changed. Generic workspace summary keeps deprecated commercial keys null, not a fictional pending status or signup plan selection. Both provider regressions cover ordinary member summary redaction, owner plan title and no-store. Frontend uses protected API only for permitted owners; no new grants/migration. Frontend merges second; CI pending, no local runtime or HTTPS test.
+
+
+### F02/F08 — Provider-specific production bootstrap migration checkpoint
+
+- Use the actual provider-specific normalized Permission.Code migration ledger (SQL Server uniqueness migration; PostgreSQL IdentityAuditLedgers migration). A Production operator must explicitly approve applying that migration if absent; otherwise startup migration stops at its provider-specific predecessor without downgrade. First-install catalog and initial System admin retain the exact Master-only, code-owned permission and one-time credential restrictions. Both real-provider contract jobs exercise gated migration, clean catalog seeding, exact admin creation and rerun. No new schema or grants; no API/Angular DTO changes (public signup checkout client inspected). Full PostgreSQL host startup remains blocked pending job/session adapters and secure deployment gates; no production deployment authorized by this increment. CI pending, local runtime NOT RUN.

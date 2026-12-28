@@ -47,9 +47,10 @@ public static class InitialSystemAdministratorBootstrap
             throw new InvalidOperationException(
                 "Initial System Admin bootstrap requires a valid unique username/email and a strong explicit password (15+ characters, letters/digits/symbols).");
 
-        if (!db.Database.IsSqlServer())
+        var uniqueness = PermissionUniquenessMigration.For(db);
+        if (!(await db.Database.GetAppliedMigrationsAsync(ct)).Contains(uniqueness, StringComparer.Ordinal))
             throw new InvalidOperationException(
-                "Initial System Admin bootstrap is supported only with migrated SQL Server.");
+                "Initial System Admin bootstrap requires the reviewed Permission.Code uniqueness migration.");
 
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>

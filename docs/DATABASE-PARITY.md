@@ -261,3 +261,8 @@ Existing eight-byte RowVersion projection is used unchanged with SQL Server rowv
 ### Pending checkout from real signup (F07.01/F07.03)
 
 Ordinary positive IRR order creation now uses the existing serialized relational transaction on both providers; explicit provider deadlock/serialization failures use the existing order conflict response, without retrying an ambiguous mutation. The actual signup provider contract continues with owner-scoped order creation and replay, independent tenant reads, competing requests and no activation. Coupon checkout and System attestation still require their separately reviewed provider/authorization adapters. PostgreSQL application startup remains independently gated. Tests are pending CI; no deployment or runtime certification.
+
+
+### F02/F08 — Provider-specific production bootstrap migration checkpoint
+
+- Use the actual provider-specific normalized Permission.Code migration ledger (SQL Server uniqueness migration; PostgreSQL IdentityAuditLedgers migration). A Production operator must explicitly approve applying that migration if absent; otherwise startup migration stops at its provider-specific predecessor without downgrade. First-install catalog and initial System admin retain the exact Master-only, code-owned permission and one-time credential restrictions. Both real-provider contract jobs exercise gated migration, clean catalog seeding, exact admin creation and rerun. No new schema or grants; no API/Angular DTO changes (public signup checkout client inspected). Full PostgreSQL host startup remains blocked pending job/session adapters and secure deployment gates; no production deployment authorized by this increment. CI pending, local runtime NOT RUN.

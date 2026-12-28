@@ -44,8 +44,11 @@ public static class DbSeeder
         IdentityDbContext db, bool isProduction,
         bool allowCodeUniquenessMigration, CancellationToken ct = default)
     {
-        const string codeUniqueness = "20261024200000_permissioncodeuniqueness";
-        const string lastApproved = "20261023210000_platformaccessdenialaudit";
+        var codeUniqueness = PermissionUniquenessMigration.For(db);
+        // Each provider has its own migration history and reviewed checkpoint.
+        var lastApproved = db.Database.IsSqlServer()
+            ? "20261023210000_platformaccessdenialaudit"
+            : "20261226212505_InitialIdentity";
 
         if (isProduction && !allowCodeUniquenessMigration)
         {
