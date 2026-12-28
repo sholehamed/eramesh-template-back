@@ -1354,7 +1354,11 @@ public sealed class ProviderContractTests
             var selectedRecord = await selectedScope.Restrict(records).SingleAsync();
             Assert.Equal(own.Id, selectedRecord.TenantId);
             Assert.Equal(newMainId, selectedRecord.BranchId);
-            await VerifyOperationalBranchPersistenceAsync(selectedScope, readScope, secondBranchId, foreignBranch.TenantId);
+            preference.Value = secondBranchId;
+            var siblingScope = Assert.IsType<TenantOperationalBranchScope>(
+                await TenantOperationalBranchScope.ResolveAsync(ordinaryActor, db, memberHttp, default));
+            preference.Value = newMainId;
+            await VerifyOperationalBranchPersistenceAsync(selectedScope, readScope, siblingScope, foreignBranch.TenantId);
 
             using (ordinaryActor.DisableFilter())
                 Assert.Null(await TenantOperationalBranchScope.ResolveAsync(ordinaryActor, db, memberHttp, default));
@@ -3160,16 +3164,19 @@ public sealed class ProviderContractTests
     // on a separate synthetic product database. No template migration changes.
     private static async Task VerifyOperationalBranchPersistenceAsync(
         TenantOperationalBranchScope selected, TenantOperationalBranchScope readOnly,
-        Guid otherBranch, Guid otherTenant)
+        TenantOperationalBranchScope siblingScope, Guid otherTenant)
     {
+        var otherBranch = siblingScope.BranchId;
         var database = CreateDisposableDatabase();
         var options = new DbContextOptionsBuilder<OperationalProbeContext>();
         database.ConfigureContext(options, "OperationalProbe", typeof(OperationalProbeContext),
             typeof(OperationalProbeContext).Assembly.FullName);
         await using var setup = new OperationalProbeContext(options.Options);
-        OperationalProbeContext Open(TenantOperationalBranchScope? active) =>
-            new(new DbContextOptionsBuilder<OperationalProbeContext>(options.Options)
-                .AddInterceptors(new OperationalBranchSaveChangesInterceptor(active)).Options);
+        var scopedOptions = new DbContextOptionsBuilder<ScopedOperationalProbeContext>();
+        database.ConfigureContext(scopedOptions, "OperationalProbe", typeof(ScopedOperationalProbeContext),
+            typeof(ScopedOperationalProbeContext).Assembly.FullName);
+        ScopedOperationalProbeContext Open(TenantOperationalBranchScope? active) =>
+            new(scopedOptions.Options, active);
 
         var sibling = new OperationalBranchProbe { Id = Guid.NewGuid(), TenantId = selected.TenantId,
             BranchId = otherBranch, Name = "sibling" };
@@ -3180,9 +3187,25 @@ public sealed class ProviderContractTests
         try
         {
             Assert.True(await setup.Database.EnsureCreatedAsync());
-            setup.AddRange(sibling, foreign); // isolated test fixture only, not a runtime bypass
+            var hidden = new OperationalBranchProbe { Id = Guid.NewGuid(), TenantId = selected.TenantId,
+                BranchId = selected.BranchId, Name = "hidden" };
+            setup.AddRange(sibling, foreign, hidden); // isolated test fixture only, not a runtime bypass
             await setup.SaveChangesAsync();
             setup.ChangeTracker.Clear();
+
+            // First build the cached operational model without any selection.
+            // Subsequent instances must not inherit either null or the first selected branch.
+            await using (var db = Open(null))
+                Assert.Empty(await db.Rows.AsNoTracking().ToListAsync());
+            await using (var db = Open(siblingScope))
+                Assert.Equal(sibling.Id, (await db.Rows.AsNoTracking().SingleAsync()).Id);
+            await using (var db = Open(selected))
+            {
+                Assert.Empty(await db.Rows.AsNoTracking().ToListAsync()); // hidden by the independent filter
+                Assert.Equal(hidden.Id, (await db.Rows.IgnoreQueryFilters(["probe-visible"])
+                    .AsNoTracking().SingleAsync()).Id);
+                Assert.False(await db.Rows.AnyAsync(x => x.Id == sibling.Id || x.Id == foreign.Id));
+            }
 
             await using (var db = Open(selected))
             {
@@ -3192,8 +3215,9 @@ public sealed class ProviderContractTests
                 Assert.Equal(selected.TenantId, local.TenantId);
                 Assert.Equal(selected.BranchId, local.BranchId);
                 db.ChangeTracker.Clear();
-                var loaded = await selected.Restrict(db.Rows).SingleAsync();
+                var loaded = await db.Rows.SingleAsync(); // implicit named scope filter
                 Assert.Equal(localId, loaded.Id);
+                Assert.Equal(1, await db.Rows.CountAsync());
                 loaded.Name = "updated";
                 Assert.Equal(1, db.SaveChanges()); // synchronous overload
                 loaded.BranchId = otherBranch;
@@ -3237,7 +3261,7 @@ public sealed class ProviderContractTests
                 db.Remove(local);
                 await db.SaveChangesAsync();
             }
-            Assert.Equal(2, await setup.Rows.CountAsync());
+            Assert.Equal(3, await setup.Rows.CountAsync());
             Assert.Equal("sibling", await setup.Rows.Where(x => x.Id == sibling.Id).Select(x => x.Name).SingleAsync());
             Assert.Equal("foreign", await setup.Rows.Where(x => x.Id == foreign.Id).Select(x => x.Name).SingleAsync());
         }
@@ -3256,6 +3280,19 @@ public sealed class ProviderContractTests
             builder.Entity<OperationalBranchProbe>().HasKey(x => x.Id);
             builder.Entity<OperationalBranchProbe>().Property(x => x.Id).ValueGeneratedNever();
             OperationalBranchSaveChangesInterceptor.ConfigureModel(builder);
+        }
+    }
+
+    private sealed class ScopedOperationalProbeContext(
+        DbContextOptions<ScopedOperationalProbeContext> options, TenantOperationalBranchScope? active)
+        : OperationalBranchDbContext(options, active)
+    {
+        public DbSet<OperationalBranchProbe> Rows => Set<OperationalBranchProbe>();
+        protected override void ConfigureOperationalModel(ModelBuilder builder)
+        {
+            builder.Entity<OperationalBranchProbe>().HasKey(x => x.Id);
+            builder.Entity<OperationalBranchProbe>().Property(x => x.Id).ValueGeneratedNever();
+            builder.Entity<OperationalBranchProbe>().HasQueryFilter("probe-visible", x => x.Name != "hidden");
         }
     }
 
