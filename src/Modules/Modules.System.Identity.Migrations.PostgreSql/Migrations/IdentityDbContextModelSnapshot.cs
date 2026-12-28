@@ -567,6 +567,96 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
                     });
             });
 
+        modelBuilder.Entity("Modules.System.Identity.Domain.Entities.CatalogPaymentCode", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("CodeHash")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("CreatedBy")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("CreatedByIp")
+                    .HasMaxLength(45)
+                    .HasColumnType("character varying(45)");
+
+                b.Property<string>("Currency")
+                    .IsRequired()
+                    .HasMaxLength(3)
+                    .HasColumnType("character varying(3)");
+
+                b.Property<DateTime>("EndsAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("IsActive")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTime?>("LastModifiedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastModifiedBy")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("LastModifiedByIp")
+                    .HasMaxLength(45)
+                    .HasColumnType("character varying(45)");
+
+                b.Property<DateTime?>("RedeemedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("RedeemedOrderId")
+                    .HasColumnType("uuid");
+
+                b.Property<uint>("RowVersion")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
+                b.Property<DateTime>("StartsAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(120)
+                    .HasColumnType("character varying(120)");
+
+                b.Property<decimal>("Amount")
+                    .HasPrecision(19, 2)
+                    .HasColumnType("numeric(19,2)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CodeHash")
+                    .IsUnique();
+
+                b.HasIndex("CreatedAt")
+                    .IsDescending();
+
+                b.HasIndex("RedeemedOrderId")
+                    .IsUnique()
+                    .HasFilter("\"RedeemedOrderId\" IS NOT NULL");
+
+                b.ToTable("CatalogPaymentCodes", t =>
+                    {
+                        t.HasCheckConstraint("CK_CatalogPaymentCodes_Currency", "\"Currency\" = 'IRR'");
+
+                        t.HasCheckConstraint("CK_CatalogPaymentCodes_Dates", "\"EndsAtUtc\" > \"StartsAtUtc\"");
+
+                        t.HasCheckConstraint("CK_CatalogPaymentCodes_Amount", "\"Amount\" > 0");
+
+                        t.HasCheckConstraint("CK_CatalogPaymentCodes_Redemption", "(\"RedeemedOrderId\" IS NULL AND \"RedeemedAtUtc\" IS NULL) OR (\"RedeemedOrderId\" IS NOT NULL AND \"RedeemedAtUtc\" IS NOT NULL)");
+                    });
+            });
+
         modelBuilder.Entity("Modules.System.Identity.Domain.Entities.CatalogPlan", b =>
             {
                 b.Property<Guid>("Id")
@@ -2827,6 +2917,14 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
                 b.HasOne("Modules.System.Identity.Domain.Entities.CatalogPlanVersion", null)
                     .WithMany()
                     .HasForeignKey("PlanVersionId")
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+        modelBuilder.Entity("Modules.System.Identity.Domain.Entities.CatalogPaymentCode", b =>
+            {
+                b.HasOne("Modules.System.Identity.Domain.Entities.TenantPlanOrder", null)
+                    .WithMany()
+                    .HasForeignKey("RedeemedOrderId")
                     .OnDelete(DeleteBehavior.Restrict);
             });
 
