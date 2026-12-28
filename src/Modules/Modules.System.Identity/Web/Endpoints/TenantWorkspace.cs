@@ -66,6 +66,10 @@ public static class TenantWorkspace
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
             .WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}/members", GetBranchMembers)
+            .RequireAuthorization().Produces<TenantBranchMemberWriter.MemberPage>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}/members/{{userId:guid}}", ChangeBranchMember)
+            .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}/main-change", GetMainBranchChange)
             .RequireAuthorization().Produces<TenantMainBranchWriter.Preview>()
             .Produces(StatusCodes.Status403Forbidden).Produces(StatusCodes.Status404NotFound)
@@ -420,6 +424,38 @@ public static class TenantWorkspace
         return branch is null ? Results.NotFound() : Results.Ok(BranchDto(branch));
     }
 
+    public static async Task<IResult> GetBranchMembers(ITenantContext current, IdentityDbContext db, HttpContext http,
+        Guid id, int page = 1, CancellationToken ct = default)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var result = await TenantBranchMemberWriter.ReadAsync(current, db, id, page, ct);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (BranchMemberValidationException) { return Results.BadRequest(); }
+        catch (BranchMemberConflictException) { return Results.Conflict(); }
+    }
+
+    public static async Task<IResult> ChangeBranchMember(ITenantContext current, IdentityDbContext db, HttpContext http,
+        Guid id, Guid userId, TenantBranchMemberWriter.ChangeRequest request,
+        TrustedTenantWriteScope trustedWrites, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var version = await TenantBranchMemberWriter.ChangeAsync(current, db, id, userId, request, trustedWrites, ct);
+            return version is null ? Results.NotFound() : Results.Ok(new { version });
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (BranchMemberValidationException) { return Results.BadRequest(); }
+        catch (BranchMemberConflictException) { return Results.Conflict(); }
+        catch (DbUpdateException) { return Results.Conflict(); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Results.Conflict(); }
+        catch (SqlException e) when (e.Number is 1205 or 3960) { return Results.Conflict(); }
+    }
+
     public static async Task<IResult> GetMainBranchChange(ITenantContext current, IdentityDbContext db,
         HttpContext http, Guid id, CancellationToken ct)
     {
@@ -646,6 +682,8 @@ public static class TenantWorkspace
                 allowed = allowed && await TenantBusinessProfileWriter.CanWriteAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.BranchesChangeMain)
                 allowed = allowed && await TenantMainBranchWriter.CanWriteAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.BranchesAssignMembers)
+                allowed = allowed && await TenantBranchMemberWriter.CanWriteAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }

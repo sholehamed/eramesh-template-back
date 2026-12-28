@@ -37,6 +37,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Contexts
         public DbSet<Tenant> Tenants => Set<Tenant>();
         public DbSet<BusinessProfile> BusinessProfiles => Set<BusinessProfile>();
         public DbSet<Branch> Branches => Set<Branch>();
+        public DbSet<BranchMembership> BranchMemberships => Set<BranchMembership>();
         public DbSet<User> Users => Set<User>();
         public DbSet<UserGroup> UserGroups => Set<UserGroup>();
         public DbSet<UserPermission> UserPermissions => Set<UserPermission>();
