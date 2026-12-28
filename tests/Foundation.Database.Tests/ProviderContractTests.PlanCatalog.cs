@@ -251,4 +251,71 @@ public sealed partial class ProviderContractTests
             await db.Database.EnsureDeletedAsync();
         }
     }
+
+    [Fact]
+    public async Task Draft_capability_options_require_active_matching_commercial_source()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<IdentityDbContext>();
+        database.ConfigureContext(options, "Identity", typeof(IdentityDbContext), typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+        options.UseOpenIddict();
+        options.AddInterceptors(new AuditableEntityInterceptor(new SecurityFixtureUser(Guid.Empty, Guid.Empty)));
+        await using var db = new IdentityDbContext(options.Options, new TenantContext());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var module = new Module("appointments", "Appointments", null, 0);
+            var resource = new Resource(module.Id, "bookings", "Bookings", null, 0);
+            var legitimate = new CatalogCapabilityDefinition
+            {
+                Code = "appointments.monthly", ModuleId = module.Id, ResourceId = resource.Id,
+                Title = "Monthly", Kind = "PeriodQuota", ValueKind = "Integer", MergePolicy = "Additive"
+            };
+            var ghost = new CatalogCapabilityDefinition
+            {
+                Code = "appointments.fake", ModuleId = module.Id, ResourceId = resource.Id,
+                Title = "Fake", Kind = "PeriodQuota", ValueKind = "Integer", MergePolicy = "Additive"
+            };
+            var wrongType = new CatalogCapabilityDefinition
+            {
+                Code = "appointments.feature", ModuleId = module.Id, ResourceId = resource.Id,
+                Title = "Wrong type", Kind = "CountLimit", ValueKind = "Integer", MergePolicy = "Override"
+            };
+            db.AddRange(module, resource, legitimate, ghost, wrongType);
+            await db.SaveChangesAsync();
+            ResourceContract[] resources = [new("appointments", "bookings",
+                ModuleProductClass.Commercial, ["APPOINTMENTS.READ"])];
+            CapabilityContract[] capabilities = [
+                new("appointments.monthly", "appointments", "bookings", CapabilityKind.PeriodQuota,
+                    CapabilityValueKind.Integer, CapabilityMergePolicy.Additive),
+                new("appointments.feature", "appointments", "bookings", CapabilityKind.Feature,
+                    CapabilityValueKind.Boolean, CapabilityMergePolicy.Override)];
+            var admin = new SystemPlanCatalogAdminService(db, resources, capabilities);
+            var option = Assert.Single(await admin.CommercialCapabilitiesAsync(default));
+            Assert.Equal(legitimate.Code, option.Code);
+            Assert.Equal("Integer", option.ValueKind);
+            Assert.Empty(await new SystemPlanCatalogAdminService(db).CommercialCapabilitiesAsync(default));
+            var created = await admin.CreateAsync(new("cap-test", "Test", null, null, "Test", null), default);
+            Assert.True(created.Ok);
+            var draft = await admin.ReadDraftAsync(created.Id!.Value, default);
+            Assert.Equal(legitimate.Code, Assert.Single(draft!.EligibleCapabilities!).Code);
+            // Zero is a real allowance, not unlimited.
+            var result = await admin.ReplaceDraftAsync(draft.Id, new("Test", null, null, false, 0,
+                ["appointments"], [new("monthly", "IRR", 12000m)],
+                [new(legitimate.Code, null, 0, false, null)],
+                [new("Capability", legitimate.Code, "Quota", null, false, 1)],
+                draft.Fingerprint), default);
+            Assert.True(result.Ok);
+            var saved = await admin.ReadDraftAsync(draft.Id, default);
+            Assert.Equal(0L, Assert.Single(saved!.Content.Capabilities!).IntegerValue);
+            resource.IsActive = false;
+            await db.SaveChangesAsync();
+            Assert.Empty(await admin.CommercialCapabilitiesAsync(default));
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
 }

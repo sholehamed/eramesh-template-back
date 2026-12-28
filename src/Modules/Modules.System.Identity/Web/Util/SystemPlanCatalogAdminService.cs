@@ -33,9 +33,12 @@ public sealed class SystemPlanCatalogAdminService(
 
     public sealed record DraftDetails(
         Guid Id, Guid PlanId, int VersionNumber, string PlanCode,
-        Guid? ParentPlanVersionId, DraftInput Content, string Fingerprint = "");
+        Guid? ParentPlanVersionId, DraftInput Content, string Fingerprint = "",
+        IReadOnlyList<CommercialCapability>? EligibleCapabilities = null);
 
     public sealed record CommercialModule(string Code, string Title);
+    public sealed record CommercialCapability(string Code, string Title, string ModuleCode,
+        string Kind, string ValueKind, string MergePolicy, string? Unit);
     public sealed record NewPlan(string Code, string Name, string? Description,
         Guid? ParentPlanVersionId, string DisplayTitle, string? DisplaySubtitle);
     // Offer metadata is returned for operator review; amount editing retains existing
@@ -90,8 +93,9 @@ public sealed class SystemPlanCatalogAdminService(
             var draft = await ReadDraftContentAsync(versionId, ct);
             if (draft is null) return null;
             var preview = await PreviewAsync(versionId, ct);
+            var eligible = await CommercialCapabilitiesAsync(ct);
             await tx.CommitAsync(ct);
-            return draft with { Fingerprint = preview.Fingerprint };
+            return draft with { Fingerprint = preview.Fingerprint, EligibleCapabilities = eligible };
         });
     }
 
@@ -159,6 +163,47 @@ public sealed class SystemPlanCatalogAdminService(
             .Where(x => x.IsActive && codes.Contains(x.Code))
             .OrderBy(x => x.SortOrder).ToArrayAsync(ct))
             .Select(x => new CommercialModule(x.Code, x.Title)).ToArray();
+    }
+
+    /// <summary>Only active, DB-matched, code-owned commercial definitions are selectable.</summary>
+    public async Task<IReadOnlyList<CommercialCapability>> CommercialCapabilitiesAsync(CancellationToken ct)
+    {
+        if (capabilities.Count == 0 || ModuleResourceContracts.Validate(resources, capabilities).Count != 0)
+            return [];
+        var commercial = resources.Where(x => x.ProductClass == ModuleProductClass.Commercial)
+            .Select(x => x.ModuleCode).ToHashSet(StringComparer.Ordinal);
+        var source = capabilities.Where(x => commercial.Contains(x.ModuleCode))
+            .ToDictionary(x => x.Code, StringComparer.Ordinal);
+        var codes = source.Keys.ToArray();
+        if (codes.Length == 0) return [];
+        var definitions = await db.CatalogCapabilityDefinitions.AsNoTracking()
+            .Where(x => x.IsActive && codes.Contains(x.Code)).ToArrayAsync(ct);
+        var moduleIds = definitions.Select(x => x.ModuleId).Distinct().ToArray();
+        var moduleRows = await db.Modules.AsNoTracking()
+            .Where(x => x.IsActive && moduleIds.Contains(x.Id)).ToArrayAsync(ct);
+        var resourceIds = definitions.Where(x => x.ResourceId.HasValue)
+            .Select(x => x.ResourceId!.Value).Distinct().ToArray();
+        var resourceRows = await db.Resources.AsNoTracking()
+            .Where(x => x.IsActive && resourceIds.Contains(x.Id)).ToArrayAsync(ct);
+        var result = new List<CommercialCapability>();
+        foreach (var row in definitions.OrderBy(x => x.Code, StringComparer.Ordinal))
+        {
+            if (!source.TryGetValue(row.Code, out var declared)) continue;
+            var module = moduleRows.SingleOrDefault(x => x.Id == row.ModuleId);
+            if (module is null || module.Code != declared.ModuleCode ||
+                row.Kind != declared.Kind.ToString() || row.ValueKind != declared.ValueKind.ToString() ||
+                row.MergePolicy != declared.MergePolicy.ToString()) continue;
+            if (row.ResourceId is Guid id)
+            {
+                var resource = resourceRows.SingleOrDefault(x => x.Id == id);
+                if (resource is null || resource.ModuleId != row.ModuleId ||
+                    resource.Code != declared.ResourceCode) continue;
+            }
+            else if (declared.ResourceCode is not null) continue;
+            result.Add(new(row.Code, row.Title, declared.ModuleCode,
+                row.Kind, row.ValueKind, row.MergePolicy, row.Unit));
+        }
+        return result;
     }
 
     public async Task<OperationResult> CreateAsync(NewPlan request, CancellationToken ct)
