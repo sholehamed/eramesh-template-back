@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Bff/SqlServerBffSessionStore.sql" LogicalName="Foundation.Bff.SqlServerSchema.sql" />
+    <EmbeddedResource Include="Bff/PostgreSqlBffSessionStore.sql" LogicalName="Foundation.Bff.PostgreSqlSchema.sql" />
   </ItemGroup>
 
 </Project>
