@@ -68,10 +68,10 @@ public static class InitialAccessBootstrap
                 "First-install Tenant catalog is not a clean additive preview.");
         await tenant.ApplyAsync(tenantPreview.Fingerprint, ct);
 
-        // All six menus are GLOBAL, authored by the System bootstrapping
+        // All seven menus are GLOBAL, authored by the System bootstrapping
         // catalog. They are never Tenant-editable and have exact PAGE links.
         var routes = TenantWorkspaceNavigationService.RoutePermissions;
-        if (routes.Count != 6)
+        if (routes.Count != 7)
             throw new InvalidOperationException("Reviewed Tenant route contract changed.");
         var category = new MenuCategory(Guid.NewGuid())
         {
@@ -150,7 +150,7 @@ public static class InitialAccessBootstrap
         // provisioned System credentials and reviewed UserRole assignment.
         var readiness = await CentralTenantNavigationReadiness.ReadAsync(db, ct);
         if (!readiness.ReadyForDynamicPilot ||
-            readiness.ReadyRoutes != 6 || readiness.RequiredRoutes != 6)
+            readiness.ReadyRoutes != routes.Count || readiness.RequiredRoutes != routes.Count)
             throw new InvalidOperationException(
                 "First-install central Tenant navigation did not pass readiness.");
 

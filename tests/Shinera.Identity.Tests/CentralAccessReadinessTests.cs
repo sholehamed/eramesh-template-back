@@ -21,7 +21,7 @@ public sealed class CentralAccessReadinessTests
             true, false, [new TenantCatalogChange("Permission", "TENANT.MEMBERS.READ", "Present")]);
         var nav = new CentralTenantNavigationReadiness.Report(true, 7, 7,
             Routes.Select(r => new CentralTenantNavigationReadiness.RouteStatus(
-                r, null, "ready", [])).ToArray(), [], 0);
+                r, TenantWorkspaceNavigationService.RoutePermissions[r], "ready", [])).ToArray(), [], 0);
         var endpoint = new SystemEndpointRegistryIntegrity.Report(true, 1, 1,
             [new SystemEndpointRegistryIntegrity.EndpointStatus(
                 "SYSTEM.EXAMPLE", "GET", "/api/system/example",
@@ -58,6 +58,17 @@ public sealed class CentralAccessReadinessTests
         Assert.False(unregisteredRoute.CentralCatalogConsistent);
         Assert.Contains("tenant_navigation_not_ready", unregisteredRoute.BlockingChecks);
         Assert.Equal(1, unregisteredRoute.TenantNavigation.Conflicts);
+
+        var outdated = nav with { RequiredRoutes = 6, ReadyRoutes = 6,
+            Routes = nav.Routes.Where(r => r.Route != "/dashboard/subscription").ToArray() };
+        Assert.False(CentralAccessReadiness.Evaluate(system, tenant, outdated, endpoint).TenantNavigation.Ready);
+
+        var duplicate = nav with { Routes = nav.Routes.Take(6).Append(nav.Routes[0]).ToArray() };
+        Assert.False(CentralAccessReadiness.Evaluate(system, tenant, duplicate, endpoint).TenantNavigation.Ready);
+
+        var wrongPermission = nav with { Routes = nav.Routes.Select(r =>
+            r.Route == "/dashboard/subscription" ? r with { RequiredPermission = null } : r).ToArray() };
+        Assert.False(CentralAccessReadiness.Evaluate(system, tenant, wrongPermission, endpoint).TenantNavigation.Ready);
 
         var unsafeEndpoints = CentralAccessReadiness.Evaluate(system, tenant,
             nav, endpoint with { UnreviewedActiveSystemApiKeys = ["SYSTEM.UNKNOWN"] });
