@@ -269,6 +269,8 @@ public sealed partial class ProviderContractTests
                     memberScope, memberDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.CancelMyPlanOrder(
                     memberScope, memberDb, new DefaultHttpContext(), orderId, default)));
+                Assert.Equal(403, Status(await TenantWorkspace.GetMyPlanOrderHistory(
+                    memberScope, memberDb, new DefaultHttpContext(), 1, 10, default)));
             }
 
             // Two different keys for the same fresh tenant: serializable
@@ -716,6 +718,53 @@ public sealed partial class ProviderContractTests
             Assert.True(newAfterCancel.Ok, newAfterCancel.Code);
             Assert.NotEqual(loserOrder, newAfterCancel.Order!.Id);
             Assert.Equal("Pending", newAfterCancel.Order.Status);
+
+            // A tenant may have far more than the legacy 50 most recent
+            // orders. Fixed tied dates exercise the ID tie-break, while the
+            // pending order must remain present in the checkout read.
+            setup.TenantPlanOrders.AddRange(Enumerable.Range(0, 55).Select(_ => new TenantPlanOrder
+            {
+                TenantId = paymentLoser.TenantId, PlanVersionId = version.Id,
+                Status = "Cancelled", BillingCycle = "monthly", Currency = "IRR",
+                GrossAmount = 12000m, NetAmount = 12000m, QuotedAtUtc = renewalAt.AddDays(1)
+            }));
+            await setup.SaveChangesAsync();
+            var historyScope = new TenantContext();
+            historyScope.InitializeTenant(paymentLoser.OwnerUserId, paymentLoser.TenantId,
+                [paymentLoser.TenantId], [paymentLoser.TenantId], paymentLoser.TenantId);
+            await using (var historyDb = new IdentityDbContext(options.Options, historyScope))
+            {
+                var history = new TenantPlanCheckoutService(historyDb, fixture);
+                var http = new DefaultHttpContext();
+                var result = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<
+                    Application.Shared.Models.PagedList<TenantPlanCheckoutService.OrderHistoryView>>>(
+                    await TenantWorkspace.GetMyPlanOrderHistory(historyScope, historyDb, http, 1, 10, default));
+                Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
+                Assert.Equal(57, result.Value!.TotalCount);
+                Assert.Equal(6, result.Value.TotalPages);
+                Assert.Equal(10, result.Value.Data.Count);
+                var ids = new HashSet<Guid>();
+                for (var page = 1; page <= 6; page++)
+                {
+                    var rows = await history.ListHistoryAsync(paymentLoser.TenantId, page, 10, default);
+                    Assert.Equal(57, rows.TotalCount);
+                    Assert.All(rows.Data, row =>
+                    {
+                        Assert.Equal(paymentLoser.TenantId, row.TenantId);
+                        Assert.Equal(version.DisplayTitle, row.PlanTitle);
+                        Assert.True(ids.Add(row.Id));
+                    });
+                }
+                Assert.Equal(57, ids.Count);
+                Assert.Contains(newAfterCancel.Order.Id, ids);
+                Assert.Empty((await history.ListHistoryAsync(paymentWinner.TenantId, 1, 10, default)).Data);
+                Assert.Equal(400, Status(await TenantWorkspace.GetMyPlanOrderHistory(
+                    historyScope, historyDb, new DefaultHttpContext(), 0, 10, default)));
+                Assert.Equal(400, Status(await TenantWorkspace.GetMyPlanOrderHistory(
+                    historyScope, historyDb, new DefaultHttpContext(), 1, 51, default)));
+                Assert.Contains(await history.ListForTenantAsync(paymentLoser.TenantId, default),
+                    order => order.Id == newAfterCancel.Order.Id && order.Status == "Pending");
+            }
 
             // Cancellation versus payment of the same order: exactly one
             // terminal state; a losing settlement cannot consume prepaid value.

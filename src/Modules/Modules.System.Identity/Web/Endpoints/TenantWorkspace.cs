@@ -35,6 +35,8 @@ public static class TenantWorkspace
             .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders", GetMyPlanOrders)
             .RequireAuthorization().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders/history", GetMyPlanOrderHistory)
+            .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders", CreateMyPlanOrder)
             .RequireAuthorization().RequireRateLimiting("tenant-plan-order")
             .WithTags("Tenant Workspace");
@@ -204,6 +206,20 @@ public static class TenantWorkspace
         var tenantId = current.ActiveTenantId!.Value;
         return Results.Ok(await new TenantPlanCheckoutService(db)
             .ListForTenantAsync(tenantId, ct));
+    }
+
+    public static async Task<IResult> GetMyPlanOrderHistory(
+        ITenantContext current, IdentityDbContext db, HttpContext http,
+        int? pageNumber, int? pageSize, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!await CanReadOrdersAsync(current, db, ct)) return DeniedAfterAuthentication();
+        var page = pageNumber ?? 1;
+        var size = pageSize ?? 10;
+        if (!TenantPlanCheckoutService.ValidHistoryPage(page, size))
+            return Results.BadRequest(new { code = "invalid_history_page" });
+        return Results.Ok(await new TenantPlanCheckoutService(db)
+            .ListHistoryAsync(current.ActiveTenantId!.Value, page, size, ct));
     }
 
     public static async Task<IResult> CreateMyPlanOrder(
