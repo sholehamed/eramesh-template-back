@@ -8,8 +8,8 @@ namespace Modules.System.Identity.Web.Util;
 
 /// <summary>
 /// Server-generated 96-bit codes, SHA256 at rest. A Pending quote does not
-/// reserve or consume a use; SQL SERIALIZABLE + coupon UPDLOCK/HOLDLOCK
-/// serializes definitive settlement/redemption across all Tenants.
+/// reserve or consume a use; SERIALIZABLE with provider-specific coupon row
+/// locks protects definitive settlement/redemption across all Tenants.
 /// </summary>
 public static class CatalogCouponRules
 {
@@ -36,14 +36,17 @@ public static class CatalogCouponRules
             Guid planVersionId, decimal gross, DateTime nowUtc, bool forSettlement,
             CancellationToken ct, bool isId = false)
     {
-        if (!db.Database.IsSqlServer() || tenantId == Guid.Empty || gross <= 0)
+        if ((!db.Database.IsSqlServer() && !db.Database.IsNpgsql()) || tenantId == Guid.Empty || gross <= 0)
             return (null, "coupon_invalid");
         CatalogDiscountCoupon? coupon;
         if (isId)
         {
             if (!Guid.TryParse(codeOrId, out var couponId))
                 return (null, "coupon_invalid");
-            coupon = forSettlement
+            if (forSettlement && db.Database.IsNpgsql())
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM \"CatalogDiscountCoupons\" WHERE \"Id\" = {couponId} FOR UPDATE", ct);
+            coupon = forSettlement && db.Database.IsSqlServer()
                 ? await db.CatalogDiscountCoupons.FromSqlInterpolated(
                     $"SELECT * FROM dbo.CatalogDiscountCoupons WITH (UPDLOCK,HOLDLOCK) WHERE Id = {couponId}")
                     .SingleOrDefaultAsync(ct)
@@ -56,7 +59,10 @@ public static class CatalogCouponRules
                 codeOrId.Any(c => !Uri.IsHexDigit(c)))
                 return (null, "coupon_invalid");
             var fingerprint = Fingerprint(codeOrId);
-            coupon = forSettlement
+            if (forSettlement && db.Database.IsNpgsql())
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM \"CatalogDiscountCoupons\" WHERE \"CodeHash\" = {fingerprint} FOR UPDATE", ct);
+            coupon = forSettlement && db.Database.IsSqlServer()
                 ? await db.CatalogDiscountCoupons.FromSqlInterpolated(
                     $"SELECT * FROM dbo.CatalogDiscountCoupons WITH (UPDLOCK,HOLDLOCK) WHERE CodeHash = {fingerprint}")
                     .SingleOrDefaultAsync(ct)
@@ -74,7 +80,8 @@ public static class CatalogCouponRules
             return (null, "coupon_invalid_or_expired");
 
         // Ignore the current tenant filter *only* for a global cap check.
-        // The caller serializes all coupon settlements by locking the row.
+        // The caller holds SERIALIZABLE and locks the same coupon row. PostgreSQL
+        // SSI aborts a competing stale-snapshot redemption rather than over-consuming.
         var redeemed = db.CatalogCouponRedemptions.IgnoreQueryFilters(["tenant"])
             .AsNoTracking().Where(x => x.CouponId == coupon.Id);
         if (await redeemed.CountAsync(ct) >= coupon.MaxUses ||
@@ -118,12 +125,14 @@ public sealed class SystemCouponCatalogService(IdentityDbContext db)
 
     public async Task<IssuedCoupon> IssueAsync(IssueCoupon request, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer() || request is null ||
+        if ((!db.Database.IsSqlServer() && !db.Database.IsNpgsql()) || request is null ||
             string.IsNullOrWhiteSpace(request.Title) ||
             request.Title.Length > 120 ||
             request.Kind is not ("Percentage" or "FixedIRR") ||
             request.Value <= 0 ||
             (request.Kind == "Percentage" && request.Value > 100) ||
+            request.StartsAtUtc.Kind != DateTimeKind.Utc ||
+            request.EndsAtUtc.Kind != DateTimeKind.Utc ||
             request.StartsAtUtc >= request.EndsAtUtc ||
             request.MaxUses is < 1 or > 1_000_000 ||
             request.MaxUsesPerTenant < 1 ||

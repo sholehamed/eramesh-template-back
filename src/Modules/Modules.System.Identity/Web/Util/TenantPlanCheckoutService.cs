@@ -9,7 +9,7 @@ namespace Modules.System.Identity.Web.Util;
 /// <summary>
 /// FR-17C-2A. Creates server-priced pending orders and supports a
 /// System-superadmin's explicit external-receipt attestation.
-/// No gateway callback, coupon redemption, or direct RBAC grants.
+/// Supports zero-total coupon activation; no gateway callback or direct RBAC grants.
 /// </summary>
 public sealed class TenantPlanCheckoutService(
     IdentityDbContext db,
@@ -55,17 +55,16 @@ public sealed class TenantPlanCheckoutService(
             request.IdempotencyKey.Any(x => !char.IsAsciiLetterOrDigit(x) &&
                                              x is not ('-' or '_')))
             return new(false, "invalid_request");
-        // Ordinary server-priced pending orders use the same relational
-        // serializable transaction on both providers. Coupon checkout still
-        // relies on the SQL Server lock/settlement implementation; fail closed
-        // until its global redemption cap has a real PostgreSQL adapter.
-        if (!db.Database.IsSqlServer() &&
-            (!db.Database.IsNpgsql() || request.CouponCode is not null))
+        // Ordinary pending orders and zero-total coupon activation use the
+        // same serializable transaction on both supported providers.
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
             return new(false, "sql_server_required");
 
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
+            // A provider retry must not replay tracked writes from an aborted transaction.
+            db.ChangeTracker.Clear();
             await using var transaction =
                 await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             if (!await db.Tenants.AsNoTracking()
@@ -120,7 +119,6 @@ public sealed class TenantPlanCheckoutService(
             if (price is null || price.Amount < 0)
                 return new OrderResult(false, "offer_unavailable");
 
-            // Coupons are a separate future transactional entitlement source.
             // A zero-price offer is not a verified 100% discount coupon.
             if (price.Amount == 0)
                 return new OrderResult(false, "zero_total_requires_coupon_checkout");
@@ -139,6 +137,10 @@ public sealed class TenantPlanCheckoutService(
             }
             var net = price.Amount - discount;
             var zeroTotal = net == 0m;
+            // A partial-discount quote still needs authorized external settlement.
+            // Do not trap a PostgreSQL tenant in an order it cannot settle yet.
+            if (coupon is not null && !zeroTotal && db.Database.IsNpgsql())
+                return new OrderResult(false, "coupon_external_settlement_unavailable");
             var order = new TenantPlanOrder
             {
                 TenantId = tenantId, PlanVersionId = request.PlanVersionId,
