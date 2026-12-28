@@ -168,12 +168,17 @@ public sealed partial class ProviderContractTests
             var persisted = await admin.ReadDraftAsync(draftId, CancellationToken.None);
             Assert.NotNull(persisted);
             Assert.Equal("appointments", Assert.Single(persisted.Content.ModuleCodes!));
-            Assert.Equal(300000m, Assert.Single(persisted.Content.Prices!).Amount);
+            var reviewedOffer = Assert.Single(persisted.Content.Prices!);
+            Assert.Equal(300000m, reviewedOffer.Amount);
+            Assert.True(reviewedOffer.IsActive);
+            Assert.Null(reviewedOffer.SaleStartsAtUtc);
+            Assert.Null(reviewedOffer.SaleEndsAtUtc);
 
             var preview = await admin.PreviewAsync(draftId, CancellationToken.None);
             Assert.True(preview.CanPublish, string.Join(",", preview.Issues));
             Assert.Equal(["appointments"], preview.EffectiveModuleCodes);
             Assert.Equal(64, preview.Fingerprint.Length);
+            Assert.Equal(persisted.Fingerprint, preview.Fingerprint);
 
             var change = await admin.ReplaceDraftAsync(draftId, new(
                 "انفرادی", "مناسب شروع", "جدید", true, 1,

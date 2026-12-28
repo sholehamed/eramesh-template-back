@@ -38,7 +38,10 @@ public sealed class SystemPlanCatalogAdminService(
     public sealed record CommercialModule(string Code, string Title);
     public sealed record NewPlan(string Code, string Name, string? Description,
         Guid? ParentPlanVersionId, string DisplayTitle, string? DisplaySubtitle);
-    public sealed record PriceInput(string BillingCycle, string Currency, decimal Amount);
+    // Offer metadata is returned for operator review; amount editing retains existing
+    // activation/sale window and does not accept metadata changes via DraftInput.
+    public sealed record PriceInput(string BillingCycle, string Currency, decimal Amount,
+        bool IsActive = true, DateTime? SaleStartsAtUtc = null, DateTime? SaleEndsAtUtc = null);
     public sealed record CapabilityInput(string Code, bool? BooleanValue,
         long? IntegerValue, bool IsUnlimited, string[]? Modes);
     public sealed record DisplayInput(string Kind, string? Code, string Title,
@@ -127,7 +130,7 @@ public sealed class SystemPlanCatalogAdminService(
                 version.BadgeText, version.IsRecommended, version.DisplayOrder,
                 modules.Select(x => x.Code).Order(StringComparer.Ordinal).ToArray(),
                 offers.Select(x => new PriceInput(
-                    x.BillingCycle, x.Currency, x.Amount)).ToArray(),
+                    x.BillingCycle, x.Currency, x.Amount, x.IsActive, x.SaleStartsAtUtc, x.SaleEndsAtUtc)).ToArray(),
                 caps.Select(x =>
                 {
                     var def = defs.Single(d => d.Id == x.CapabilityDefinitionId);
@@ -427,6 +430,20 @@ public sealed class SystemPlanCatalogAdminService(
 
     /// <summary>Read-only validation and stable operator-review fingerprint.</summary>
     public async Task<DraftPreview> PreviewAsync(Guid versionId, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is not null)
+            return await PreviewCoreAsync(versionId, ct);
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var preview = await PreviewCoreAsync(versionId, ct);
+            await tx.CommitAsync(ct);
+            return preview;
+        });
+    }
+
+    private async Task<DraftPreview> PreviewCoreAsync(Guid versionId, CancellationToken ct)
     {
         var issues = new List<string>();
         var sourceIssues = ModuleResourceContracts.Validate(resources, capabilities);
