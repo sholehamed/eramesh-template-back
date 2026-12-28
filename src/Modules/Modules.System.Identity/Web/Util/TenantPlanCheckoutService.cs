@@ -23,7 +23,10 @@ public sealed class TenantPlanCheckoutService(
     private readonly IReadOnlyCollection<CapabilityContract> capabilities =
         capabilities ?? [];
 
-    public sealed record CreateOrder(Guid PlanVersionId, string BillingCycle, string IdempotencyKey, string? CouponCode = null);
+    public sealed record CreateOrder(Guid PlanVersionId, string BillingCycle, string IdempotencyKey, string? CouponCode = null)
+    {
+        public override string ToString() => "CreateOrder { CouponCode = [REDACTED] }";
+    }
     public sealed record OrderView(Guid Id, Guid TenantId, Guid PlanVersionId,
         string Status, string BillingCycle, string Currency,
         decimal GrossAmount, decimal DiscountAmount, decimal NetAmount,
@@ -31,7 +34,10 @@ public sealed class TenantPlanCheckoutService(
         string? SettlementKind, string? SettlementReference);
     public sealed record OrderResult(bool Ok, string Code, OrderView? Order = null,
         Guid? SubscriptionId = null);
-    public sealed record ManualAttestation(string ReceiptReference, bool PaymentVerified);
+    public sealed record ManualAttestation(string ReceiptReference, bool PaymentVerified)
+    {
+        public override string ToString() => $"ManualAttestation {{ ReceiptReference = [REDACTED], PaymentVerified = {PaymentVerified} }}";
+    }
 
     private static OrderView View(TenantPlanOrder x) => new(
         x.Id, x.TenantId, x.PlanVersionId, x.Status,

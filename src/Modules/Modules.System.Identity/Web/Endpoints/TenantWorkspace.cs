@@ -38,6 +38,9 @@ public static class TenantWorkspace
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders", CreateMyPlanOrder)
             .RequireAuthorization().RequireRateLimiting("tenant-plan-order")
             .WithTags("Tenant Workspace");
+        app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders/{{orderId:guid}}/redeem-payment-code", RedeemMyPlanOrderPaymentCode)
+            .RequireAuthorization().RequireRateLimiting("tenant-plan-order")
+            .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/me", GetSubscriptionShadow)
             .RequireAuthorization()
             .WithTags("Tenant Workspace");
@@ -224,6 +227,23 @@ public static class TenantWorkspace
         {
             return Results.Conflict(new { code = "order_concurrent_retry" });
         }
+    }
+
+    public sealed record RedeemPaymentCodeRequest(string? Code)
+    {
+        public override string ToString() => "RedeemPaymentCodeRequest { Code = [REDACTED] }";
+    }
+
+    public static async Task<IResult> RedeemMyPlanOrderPaymentCode(
+        ITenantContext current, IdentityDbContext db, HttpContext http, TrustedTenantWriteScope writes,
+        Guid orderId, RedeemPaymentCodeRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!await CanCreateOrderAsync(current, db, ct)) return DeniedAfterAuthentication();
+        var result = await new TenantPlanCheckoutService(db)
+            .RedeemPaymentCodeAsync(current, writes, orderId, request?.Code, DateTime.UtcNow, ct);
+        if (result.Code == "payment_code_forbidden") return DeniedAfterAuthentication();
+        return result.Ok ? Results.Ok(result) : Results.Conflict(result);
     }
 
     internal static async Task<bool> CanReadOrdersAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)

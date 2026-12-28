@@ -32,8 +32,17 @@ public sealed class FoundationTelemetryPrivacy : BaseProcessor<Activity>
             && !path.StartsWith("/api/connect/", StringComparison.OrdinalIgnoreCase)
             && !path.StartsWith("/api/system/Auth/", StringComparison.OrdinalIgnoreCase)
             && !path.StartsWith("/bff/auth/", StringComparison.OrdinalIgnoreCase)
-            && !path.StartsWith("/auth/", StringComparison.OrdinalIgnoreCase);
+            && !path.StartsWith("/auth/", StringComparison.OrdinalIgnoreCase)
+            // Billing paths can carry one-time codes and external receipts.
+            && !IsAtOrBelow(path, "/api/system/PlanCatalog/coupons")
+            && !IsAtOrBelow(path, "/api/system/PlanCatalog/payment-codes")
+            && !IsAtOrBelow(path, "/api/system/PlanCatalog/orders")
+            && !IsAtOrBelow(path, "/api/tenant/workspace/subscription/orders");
     }
+
+    private static bool IsAtOrBelow(string path, string prefix) =>
+        path.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
 
     public override void OnEnd(Activity data)
     {

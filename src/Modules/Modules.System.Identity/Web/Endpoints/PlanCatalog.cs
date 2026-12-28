@@ -44,6 +44,15 @@ public sealed class PlanCatalog : EndpointGroupBase
             .MapPost(DisableCoupon, "coupons/{couponId:guid}/disable", configure: e => e.WithFeatureEndpoint(
                 "SYSTEM.PLAN-CATALOG.COUPON-DISABLE", "plan-catalog", "PLAN-CATALOG.COUPONS",
                 "Disable unused or future coupon redemption"))
+            .MapGet(ListPaymentCodes, "payment-codes", configure: e => e.WithFeatureEndpoint(
+                "SYSTEM.PLAN-CATALOG.PAYMENT-CODES", "plan-catalog", "PLAN-CATALOG.SETTLE",
+                "List prepaid payment codes without secrets"))
+            .MapPost(IssuePaymentCode, "payment-codes", configure: e => e.WithFeatureEndpoint(
+                "SYSTEM.PLAN-CATALOG.PAYMENT-CODE-ISSUE", "plan-catalog", "PLAN-CATALOG.SETTLE",
+                "Issue prepaid payment code"))
+            .MapPost(DisablePaymentCode, "payment-codes/{codeId:guid}/disable", configure: e => e.WithFeatureEndpoint(
+                "SYSTEM.PLAN-CATALOG.PAYMENT-CODE-DISABLE", "plan-catalog", "PLAN-CATALOG.SETTLE",
+                "Disable unredeemed payment code"))
             .MapGet(ListPendingOrders, "orders/pending", configure: e => e.WithFeatureEndpoint(
                 "SYSTEM.PLAN-CATALOG.PENDING-ORDERS", "plan-catalog", "PLAN-CATALOG.READ",
                 "Read pending plan orders"))
@@ -143,6 +152,44 @@ public sealed class PlanCatalog : EndpointGroupBase
         return await new SystemCouponCatalogService(db).DisableAsync(couponId, ct)
             ? Results.Ok(new { code = "coupon_disabled" })
             : Results.NotFound();
+    }
+
+    public static async Task<IResult> ListPaymentCodes(
+        ITenantContext actor, IdentityDbContext db, HttpContext http, TrustedTenantWriteScope writes,
+        CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var result = await new SystemPaymentCodeCatalogService(db, actor, writes).ListAsync(ct);
+        return result.Ok ? Results.Ok(result.Items) : Results.Forbid();
+    }
+
+    public static async Task<IResult> IssuePaymentCode(
+        ITenantContext actor, IdentityDbContext db, HttpContext http, TrustedTenantWriteScope writes,
+        SystemPaymentCodeCatalogService.IssuePaymentCode request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var result = await new SystemPaymentCodeCatalogService(db, actor, writes)
+                .IssueAsync(request, DateTime.UtcNow, ct);
+            if (result.Code == "payment_code_forbidden") return Results.Forbid();
+            return result.Ok ? Results.Ok(result) : Results.Conflict(result);
+        }
+        catch (DbUpdateException)
+        {
+            return Results.Conflict(new { code = "payment_code_issuance_concurrent_retry" });
+        }
+    }
+
+    public static async Task<IResult> DisablePaymentCode(
+        ITenantContext actor, IdentityDbContext db, HttpContext http, TrustedTenantWriteScope writes,
+        Guid codeId, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var result = await new SystemPaymentCodeCatalogService(db, actor, writes).DisableAsync(codeId, ct);
+        if (result.Code == "payment_code_forbidden") return Results.Forbid();
+        if (result.Code == "payment_code_not_found") return Results.NotFound(result);
+        return result.Ok ? Results.Ok(result) : Results.Conflict(result);
     }
 
     public static async Task<IResult> ListPendingOrders(

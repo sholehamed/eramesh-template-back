@@ -485,6 +485,34 @@ public sealed partial class ProviderContractTests
             Assert.Equal("payment_code_invalid_or_unavailable", (await Pay(fifth, fifthQuote.Order.Id, futureCode.SecretCode)).Code);
             Assert.Equal("invalid_payment_code", (await Pay(fifth, fifthQuote.Order.Id, issued.SecretCode)).Code);
 
+            async Task<IResult> PayHttp(Guid id, string? code, bool writable = true)
+            {
+                var current = new TenantContext();
+                current.InitializeTenant(fifth.OwnerUserId, fifth.TenantId,
+                    [fifth.TenantId], writable ? [fifth.TenantId] : [], fifth.TenantId);
+                var trusted = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+                var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                    .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
+                await using var db = new IdentityDbContext(scoped.Options, current);
+                var http = new DefaultHttpContext();
+                var result = await TenantWorkspace.RedeemMyPlanOrderPaymentCode(current, db, http, trusted,
+                    id, new(code), default);
+                Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
+                return result;
+            }
+            Assert.Equal(403, Status(await PayHttp(fifthQuote.Order.Id, prepaid.SecretCode, false)));
+            var wrongTenant = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Conflict<TenantPlanCheckoutService.OrderResult>>(
+                await PayHttp(sixthQuote.Order.Id, prepaid.SecretCode));
+            Assert.Equal("order_not_found", wrongTenant.Value!.Code);
+            var malformed = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Conflict<TenantPlanCheckoutService.OrderResult>>(
+                await PayHttp(fifthQuote.Order.Id, issued.SecretCode));
+            Assert.Equal("invalid_payment_code", malformed.Value!.Code);
+            // The real endpoint uses the production code-owned manifest, not this fixture.
+            var notSaleable = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Conflict<TenantPlanCheckoutService.OrderResult>>(
+                await PayHttp(fifthQuote.Order.Id, prepaid.SecretCode));
+            Assert.Contains(notSaleable.Value!.Code, new[] { "plan_not_saleable", "plan_offer_unavailable" });
+            Assert.DoesNotContain(prepaid.SecretCode!, new TenantWorkspace.RedeemPaymentCodeRequest(prepaid.SecretCode).ToString());
+
             var codeRace = await Task.WhenAll(Pay(fifth, fifthQuote.Order.Id, prepaid.SecretCode),
                 Pay(sixth, sixthQuote.Order.Id, prepaid.SecretCode));
             var paidWithCode = Assert.Single(codeRace.Where(x => x.Ok));
