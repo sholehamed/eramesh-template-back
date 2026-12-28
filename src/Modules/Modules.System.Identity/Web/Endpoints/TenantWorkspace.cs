@@ -537,6 +537,7 @@ public static class TenantWorkspace
         Guid Id, string UserName, string? Email, string? FirstName, string? LastName, bool IsActive)
     {
         public bool CanUpdate { get; init; }
+        public string LifecycleStatus { get; init; } = "inactive_unknown";
     }
     public sealed record WorkspaceRoleDto(
         Guid Id, string Name, string? Description, bool IsActive, bool IsOwner, string Version)
@@ -575,8 +576,13 @@ public static class TenantWorkspace
                 u.Id, u.UserName, u.Email, u.FirstName, u.LastName, u.IsActive)
                 { CanUpdate = canUpdate && eligible.Any(e => e.Id == u.Id) })
             .ToListAsync(ct);
+        var slice = rows.Take(DirectoryPageSize).ToArray();
+        var inactive = await TenantMemberLifecycleSql.ReadInactiveStatesAsync(db, tenantId,
+            slice.Where(row => !row.IsActive).Select(row => row.Id).ToArray(), ct);
+        var classified = slice.Select(row => row with
+        { LifecycleStatus = row.IsActive ? "active" : inactive[row.Id] }).ToArray();
         return Results.Ok(new DirectoryPage<WorkspaceMemberDto>(
-            rows.Take(DirectoryPageSize).ToArray(), page, rows.Count > DirectoryPageSize)
+            classified, page, rows.Count > DirectoryPageSize)
             { TotalCount = totalCount });
     }
 

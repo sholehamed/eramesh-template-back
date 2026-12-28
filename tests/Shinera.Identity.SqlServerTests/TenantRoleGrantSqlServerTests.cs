@@ -1758,7 +1758,7 @@ public sealed class TenantRoleGrantSqlServerTests
                 new TenantPendingMemberWriter.CreateRequest(
                     "audit.staff", "audit.staff@example.test", "Audit", "Staff"));
             await setup.Database.ExecuteSqlRawAsync(
-                "DROP TABLE [dbo].[TenantMemberLifecycleAuditEntries]");
+                "ALTER TABLE [dbo].[TenantMemberLifecycleAuditEntries] WITH NOCHECK ADD CONSTRAINT ck_test_invite_issue CHECK ([Action] <> 'invite_issued')");
             var sender = new FakeInvitationSender();
             await Assert.ThrowsAsync<SqlException>(() =>
                 TenantMemberInvitationWriter.InviteAsync(actor, db, sender, member.Id));
@@ -1783,7 +1783,7 @@ public sealed class TenantRoleGrantSqlServerTests
             var sender = new FakeInvitationSender();
             await TenantMemberInvitationWriter.InviteAsync(actor, db, sender, member.Id);
             await setup.Database.ExecuteSqlRawAsync(
-                "DROP TABLE [dbo].[TenantMemberLifecycleAuditEntries]");
+                "ALTER TABLE [dbo].[TenantMemberLifecycleAuditEntries] WITH NOCHECK ADD CONSTRAINT ck_test_invite_activation CHECK ([Action] <> 'invite_activated')");
             await using var anonymous = new IdentityDbContext(options, new TenantContext());
             await Assert.ThrowsAsync<SqlException>(() =>
                 TenantMemberInvitationWriter.ActivateAsync(anonymous, hasher,
@@ -2069,7 +2069,7 @@ public sealed class TenantRoleGrantSqlServerTests
                 new TenantFirstLoginWriter.StartRequest(
                     "tenant-role-grants", "rollback.first", issued.TemporaryPassword));
             await setup.Database.ExecuteSqlRawAsync(
-                "DROP TABLE [dbo].[TenantMemberLifecycleAuditEntries]");
+                "ALTER TABLE [dbo].[TenantMemberLifecycleAuditEntries] WITH NOCHECK ADD CONSTRAINT ck_test_temp_activation CHECK ([Action] <> 'temp_activated')");
             await Assert.ThrowsAsync<SqlException>(() =>
                 TenantFirstLoginWriter.CompleteAsync(anonymous, hasher,
                     new TenantFirstLoginWriter.CompleteRequest(
