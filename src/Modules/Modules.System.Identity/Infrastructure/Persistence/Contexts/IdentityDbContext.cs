@@ -23,6 +23,7 @@ namespace Modules.System.Identity.Infrastructure.Persistence.Contexts
         public DbSet<TenantPlanOrder> TenantPlanOrders => Set<TenantPlanOrder>();
         public DbSet<TenantSubscription> TenantSubscriptions => Set<TenantSubscription>();
         public DbSet<CatalogDiscountCoupon> CatalogDiscountCoupons => Set<CatalogDiscountCoupon>();
+        public DbSet<CatalogPaymentCode> CatalogPaymentCodes => Set<CatalogPaymentCode>();
         public DbSet<CatalogCouponRedemption> CatalogCouponRedemptions => Set<CatalogCouponRedemption>();
         public DbSet<CatalogPlan> CatalogPlans => Set<CatalogPlan>();
         public DbSet<CatalogPlanVersion> CatalogPlanVersions => Set<CatalogPlanVersion>();
