@@ -1629,6 +1629,50 @@ public sealed class ProviderContractTests
             var auditResult = await TenantWorkspace.GetMemberAudit(current, db, new DefaultHttpContext(), memberId: member.Id);
             Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(auditResult).StatusCode);
 
+            // The state action is independent of onboarding and name edits.
+            var stateHttp = new DefaultHttpContext();
+            var activePage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceMemberDto>>>(
+                await TenantWorkspace.GetMembers(current, db, stateHttp)).Value!;
+            var activeRow = Assert.Single(activePage.Items, x => x.Id == member.Id);
+            Assert.True(activeRow.CanChangeState);
+            var expectedVersion = Convert.ToBase64String(activeRow.StateVersion!);
+            Assert.False(Assert.Single(activePage.Items, x => x.Id == owner.Id).CanChangeState);
+            Assert.False(Assert.Single(activePage.Items, x => x.Id == noEmail.Id).CanChangeState);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, foreign.Id, new(true, expectedVersion), default)).StatusCode);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, owner.Id, new(false, expectedVersion), default)).StatusCode);
+            var pendingVersion = Convert.ToBase64String(after.RowVersion!);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, noEmail.Id, new(true, pendingVersion), default)).StatusCode);
+            var statePermission = await setup.Permissions.SingleAsync(x => x.Code == TenantWorkspacePermissionCatalog.MembersChangeState);
+            var stateDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = statePermission.Id, IsGranted = false };
+            setup.UserPermissions.Add(stateDeny);
+            await setup.SaveChangesAsync();
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, member.Id, new(false, expectedVersion), default)).StatusCode);
+            setup.UserPermissions.Remove(stateDeny);
+            await setup.SaveChangesAsync();
+            var suspended = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberStateWriter.StateResult>>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, member.Id, new(false, expectedVersion), default)).Value!;
+            Assert.False(suspended.IsActive);
+            var inactiveAccount = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == member.Id);
+            Assert.NotEqual(activated.SecurityStamp, inactiveAccount.SecurityStamp);
+            Assert.Equal(activated.PasswordHash, inactiveAccount.PasswordHash);
+            await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, new InvitationFixtureSender(), member.Id));
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, member.Id, new(true, expectedVersion), default)).StatusCode);
+            var resumed = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberStateWriter.StateResult>>(
+                await TenantWorkspace.ChangeMemberState(current, db, stateHttp, member.Id, new(true, suspended.Version), default)).Value!;
+            Assert.True(resumed.IsActive);
+            var resumedAccount = await setup.Users.AsNoTracking().SingleAsync(x => x.Id == member.Id);
+            Assert.NotEqual(inactiveAccount.SecurityStamp, resumedAccount.SecurityStamp);
+            Assert.Equal(activated.PasswordHash, resumedAccount.PasswordHash);
+            var stateActions = (await connection.QueryAsync<string>($"SELECT {Q("Action")} FROM {ledger} WHERE {targetWhere}", parameters)).ToArray();
+            Assert.Single(stateActions, x => x == "suspended");
+            Assert.Single(stateActions, x => x == "reactivated");
+
             // A changed registered recipient invalidates a submitted invitation.
             var changedMember = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
                 new("changed.staff", "before@example.test", "Changed", "Staff"));

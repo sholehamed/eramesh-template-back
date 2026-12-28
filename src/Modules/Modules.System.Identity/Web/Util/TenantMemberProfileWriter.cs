@@ -17,7 +17,12 @@ public static class TenantMemberProfileWriter
     public sealed record UpdateRequest(string? FirstName, string? LastName, string? ExpectedVersion);
     public sealed record Profile(Guid Id, string UserName, string? FirstName, string? LastName, string Version);
 
-    public static async Task<bool> CanUpdateAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)
+    public static Task<bool> CanUpdateAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)
+        => CanManageAsync(current, db, TenantWorkspacePermissionCatalog.MembersUpdate,
+            "tenant.workspace.members.update", ct);
+
+    internal static async Task<bool> CanManageAsync(ITenantContext current, IdentityDbContext db,
+        string permission, string uiKey, CancellationToken ct)
     {
         if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
             current.UserId is not Guid actor || actor == Guid.Empty ||
@@ -26,19 +31,19 @@ public static class TenantMemberProfileWriter
             !current.ReadableTenantIds.Contains(tenantId))
             return false;
         var registered = await db.Permissions.AsNoTracking().Where(p =>
-            p.Code == TenantWorkspacePermissionCatalog.MembersUpdate && p.IsActive &&
+            p.Code == permission && p.IsActive &&
             p.Resource != null && p.Resource.IsActive && p.Resource.Code == TenantPermissionCatalogSync.ResourceCode &&
             p.Resource.Module != null && p.Resource.Module.IsActive &&
             p.Resource.Module.Code == TenantPermissionCatalogSync.ModuleCode &&
             db.PermissionUiResources.Count(l => l.PermissionId == p.Id) == 1 &&
             db.PermissionUiResources.Any(l => l.PermissionId == p.Id && l.UiResource != null &&
                 l.UiResource.IsActive && l.UiResource.ResourceId == p.ResourceId &&
-                l.UiResource.Key == "tenant.workspace.members.update" &&
+                l.UiResource.Key == uiKey &&
                 l.UiResource.Type == UiResourceType.ACTION && l.UiResource.Description == null))
             .CountAsync(ct);
         return registered == 1 &&
             await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, TenantWorkspacePermissionCatalog.MembersRead, ct) &&
-            await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, TenantWorkspacePermissionCatalog.MembersUpdate, ct) &&
+            await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, permission, ct) &&
             await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct);
     }
 
