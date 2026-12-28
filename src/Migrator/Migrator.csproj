@@ -16,7 +16,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
+	  <FrameworkReference Include="Microsoft.AspNetCore.App" />
 	  <ProjectReference Include="..\Modules\Modules.System.Identity\Modules.System.Identity.csproj" />
+	  <ProjectReference Include="..\Modules\Modules.System.Identity.Migrations.PostgreSql\Modules.System.Identity.Migrations.PostgreSql.csproj" />
+	  <ProjectReference Include="..\Modules\Modules.System.FileStorage.Migrations.PostgreSql\Modules.System.FileStorage.Migrations.PostgreSql.csproj" />
 	</ItemGroup>
 
 

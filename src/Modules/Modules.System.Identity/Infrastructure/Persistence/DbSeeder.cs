@@ -33,6 +33,17 @@ public static class DbSeeder
         }
     }
 
+    /// <summary>Explicit deployment must reach latest schema or stop before writes.</summary>
+    public static async Task EnsureDeploymentMigrationAllowedAsync(
+        IdentityDbContext db, bool allowCodeUniquenessMigration, CancellationToken ct = default)
+    {
+        if (!allowCodeUniquenessMigration &&
+            !(await db.Database.GetAppliedMigrationsAsync(ct)).Contains(
+                PermissionUniquenessMigration.For(db), StringComparer.Ordinal))
+            throw new InvalidOperationException(
+                "Identity:PlatformPermissions:AllowCodeUniquenessMigration must be explicitly approved before initial deployment migration.");
+    }
+
     /// <summary>
     /// Existing deployments auto-run Identity migrations during API startup.
     /// Never auto-apply the new table-locking, legacy-data-sensitive UNIQUE
