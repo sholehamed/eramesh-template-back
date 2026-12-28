@@ -29,7 +29,8 @@ namespace Modules.System.Identity
 {
     public static class DependencyInjections
     {
-        public static IServiceCollection AddIdentityModule(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
+        public static IServiceCollection AddIdentityModule(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment,
+            string? postgreSqlMigrationsAssembly = null)
         {
             services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
             services.AddRateLimiter(options =>
@@ -164,7 +165,7 @@ namespace Modules.System.Identity
         {
             options.AddInterceptors(sp.GetRequiredService<TenantSaveChangesInterceptor>());
             options.UseOpenIddict();
-        });
+        }, postgreSqlMigrationsAssembly);
             services.AddScoped<ApiResourceSyncService, ApiResourceSyncService>();
             services.AddScoped<FeatureRegistrySyncService>();
             var assembly = Assembly.GetExecutingAssembly();

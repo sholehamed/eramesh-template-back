@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Modules.System.FileStorage.Application;
 using Modules.System.FileStorage.Infrastructure;
 using Web.Shared;
@@ -10,9 +11,10 @@ namespace Modules.System.FileStorage
 {
     public static class DependencyInjection
     {
-        public static IServiceCollection AddMediaStorage(this IServiceCollection services, IConfiguration configuration)
+        public static IServiceCollection AddMediaStorage(this IServiceCollection services, IConfiguration configuration,
+            string? postgreSqlMigrationsAssembly = null)
         {
-            services.AddMediaStorageInfra(configuration);
+            services.AddMediaStorageInfra(configuration, postgreSqlMigrationsAssembly);
             services.AddMediaStorageAppServices();
             services.AddBaseApiServices();
             return services;
@@ -22,7 +24,11 @@ namespace Modules.System.FileStorage
             app.Services.InitilizeDb();
             app.UseStaticFiles();
             app.MapFallbackToFile("index.html");
-            app.MapHangfireDashboardWithNoAuthorizationFilters("/hangfire");
+            // Hangfire exposes job payloads and administrative mutations. Keep
+            // it off deployed hosts; even local development retains Hangfire's
+            // standard local-request authorization rather than bypassing it.
+            if (app.Environment.IsDevelopment())
+                app.MapHangfireDashboard("/hangfire");
             app.MapEndpoints($"{ApiRoutePrefix.Resolve(configuration)}System/MediaStorage");
             return app;
         }
