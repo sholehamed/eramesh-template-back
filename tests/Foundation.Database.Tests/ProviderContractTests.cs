@@ -1500,11 +1500,17 @@ public sealed class ProviderContractTests
             Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.UpdateBusinessProfile(current, db, businessHttp,
                     businessRequest with { DisplayName = "", ExpectedVersion = editedBusiness.Version }, default)).StatusCode);
-            var storedBusiness = await setup.BusinessProfiles.AsNoTracking().SingleAsync(p => p.TenantId == own.Id);
+            var storedBusiness = await db.BusinessProfiles.AsNoTracking().SingleAsync(p => p.TenantId == own.Id);
+            Assert.Equal("New name", storedBusiness.DisplayName);
+            Assert.Equal("123", storedBusiness.Phone);
             Assert.Equal("solo", storedBusiness.RequestedPlanKey);
             Assert.Equal("solo", storedBusiness.ActivityType);
             Assert.Equal("monthly", storedBusiness.RequestedBillingCycle);
-            Assert.Equal("Foreign", (await setup.BusinessProfiles.AsNoTracking().SingleAsync(p => p.TenantId == other.Id)).DisplayName);
+            // The uninitialized setup context cannot see tenant-scoped rows. The
+            // test alone uses the named filter bypass to verify foreign data stayed intact.
+            Assert.False(await db.BusinessProfiles.AsNoTracking().AnyAsync(p => p.TenantId == other.Id));
+            Assert.Equal("Foreign", (await setup.BusinessProfiles.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().SingleAsync(p => p.TenantId == other.Id)).DisplayName);
             Assert.Equal("Invitation workspace", (await setup.Tenants.AsNoTracking().SingleAsync(t => t.Id == own.Id)).Name);
             var businessPermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.BusinessUpdate);
             var businessDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = businessPermission.Id, IsGranted = false };
