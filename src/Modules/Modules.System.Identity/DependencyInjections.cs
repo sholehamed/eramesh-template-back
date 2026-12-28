@@ -33,7 +33,6 @@ namespace Modules.System.Identity
             string? postgreSqlMigrationsAssembly = null)
         {
             var configureCredentials = services.AddIdentityCryptography(configuration, environment);
-            services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
             services.AddRateLimiter(options =>
             {
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -150,9 +149,8 @@ namespace Modules.System.Identity
             });
             services.AddScoped<ICurrentUser, CurrentUser>();
 
-            services.AddScoped<ITenantContext, TenantContext>();
+            services.AddIdentitySeedServices(configuration, postgreSqlMigrationsAssembly);
             services.AddScoped<ITenantAccessResolver, TenantAccessResolver>();
-            services.AddScoped<TrustedTenantWriteScope>();
             services.AddScoped<AuthorizedPlatformMasterWrite>();
             services.AddScoped<PlatformRoleWriteExecutor>();
             services.AddScoped<PlatformGroupMembershipWriteExecutor>();
@@ -161,16 +159,8 @@ namespace Modules.System.Identity
             services.AddScoped<PlatformUserPermissionWriteService>();
             services.AddScoped<PlatformGroupRoleWriteService>();
             services.AddScoped<PlatformPermissionWriteExecutor>();
-            services.AddScoped<TenantSaveChangesInterceptor>();
-            services.AddBaseInfrastructureServices<IdentityDbContext>(configuration, "Identity", (sp,options) =>
-        {
-            options.AddInterceptors(sp.GetRequiredService<TenantSaveChangesInterceptor>());
-            options.UseOpenIddict();
-        }, postgreSqlMigrationsAssembly);
             services.AddScoped<ApiResourceSyncService, ApiResourceSyncService>();
             services.AddScoped<FeatureRegistrySyncService>();
-            var assembly = Assembly.GetExecutingAssembly();
-            services.AddCustomCqrs<AppMappingProfile>(assembly);
             services.AddScoped<CaptchaService>();
             services.AddSingleton<ITenantInvitationSender, SmtpTenantInvitationSender>();
             services.AddScoped<RefreshGrantValidator>();
@@ -185,17 +175,10 @@ namespace Modules.System.Identity
             services.AddScoped<IAuthorizationHandler, TenantPermissionHandler>();
             services.AddScoped<IAuthorizationHandler, SystemPermissionHandler>();
             services.AddScoped<IAuthorizationHandler, SystemFeatureEndpointPermissionHandler>();
-            services.AddScoped<IIdentityDbContext>(provider =>
-           provider.GetRequiredService<IdentityDbContext>());
             services.AddScoped<IPermissionResolver, RoutePermissionResolver>();
             services.AddScoped<IPermissionChecker, DbPermissionChecker>();
             services.AddOpenIddict()
 
-                .AddCore(options =>
-                {
-                    options.UseEntityFrameworkCore()
-                           .UseDbContext<IdentityDbContext>();
-                })
 
                 .AddServer(options =>
                 {
@@ -304,7 +287,6 @@ namespace Modules.System.Identity
                 options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
                 options.Cookie.SameSite = SameSiteMode.Lax;
             });
-            services.AddScoped<ISeedContributor, DefaultIdentitySeedContributor>();
             services.AddAuthorization(options =>
             {
                 // Privileged System API endpoints are not tenant endpoints.

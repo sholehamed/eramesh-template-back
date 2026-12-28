@@ -30,22 +30,7 @@ public static class InitialSystemAdministratorBootstrap
         if (!configuration.GetValue<bool>(Prefix + "Enabled"))
             return false;
 
-        // A wrongly configured secret must abort rather than silently make
-        // an account no human can access. The error never contains secrets.
-        var rawName = configuration[Prefix + "UserName"]?.Trim();
-        var rawEmail = configuration[Prefix + "Email"]?.Trim();
-        var password = configuration[Prefix + "Password"];
-        if (rawName is null || !UserNamePattern.IsMatch(rawName) ||
-            rawEmail is not { Length: >= 5 and <= 256 } ||
-            !MailAddress.TryCreate(rawEmail, out var address) ||
-            !string.Equals(address.Address, rawEmail, StringComparison.OrdinalIgnoreCase) ||
-            password is not { Length: >= 15 and <= 128 } ||
-            password.Any(char.IsControl) ||
-            !password.Any(char.IsLetter) || !password.Any(char.IsDigit) ||
-            !password.Any(c => !char.IsLetterOrDigit(c)) ||
-            password.Contains(rawName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
-                "Initial System Admin bootstrap requires a valid unique username/email and a strong explicit password (15+ characters, letters/digits/symbols).");
+        var (rawName, rawEmail, password) = ReadCredentials(configuration);
 
         var uniqueness = PermissionUniquenessMigration.For(db);
         if (!(await db.Database.GetAppliedMigrationsAsync(ct)).Contains(uniqueness, StringComparer.Ordinal))
@@ -135,4 +120,27 @@ public static class InitialSystemAdministratorBootstrap
             return true;
         });
     }
+
+    internal static (string UserName, string Email, string Password) ReadCredentials(IConfiguration configuration)
+    {
+        // A wrongly configured secret must abort rather than silently make
+        // an account no human can access. The error never contains secrets.
+        var rawName = configuration[Prefix + "UserName"]?.Trim();
+        var rawEmail = configuration[Prefix + "Email"]?.Trim();
+        var password = configuration[Prefix + "Password"];
+        if (rawName is null || !UserNamePattern.IsMatch(rawName) ||
+            rawEmail is not { Length: >= 5 and <= 256 } ||
+            !MailAddress.TryCreate(rawEmail, out var address) ||
+            !string.Equals(address.Address, rawEmail, StringComparison.OrdinalIgnoreCase) ||
+            password is not { Length: >= 15 and <= 128 } ||
+            password.Any(char.IsControl) ||
+            !password.Any(char.IsLetter) || !password.Any(char.IsDigit) ||
+            !password.Any(c => !char.IsLetterOrDigit(c)) ||
+            password.Contains(rawName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                "Initial System Admin bootstrap requires a valid unique username/email and a strong explicit password (15+ characters, letters/digits/symbols).");
+
+        return (rawName, rawEmail, password);
+    }
+
 }

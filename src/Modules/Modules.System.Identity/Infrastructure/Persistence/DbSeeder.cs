@@ -33,6 +33,34 @@ public static class DbSeeder
         }
     }
 
+    /// <summary>Core seed only, under the infrastructure-owned scope, on a migrated deployed database.</summary>
+    public static async Task SeedForDeploymentAsync(IServiceProvider scopedServices, CancellationToken ct = default)
+    {
+        var environment = scopedServices.GetRequiredService<IHostEnvironment>();
+        if (environment.IsDevelopment())
+            throw new InvalidOperationException("Deployment bootstrap does not allow Development seed data.");
+
+        var db = scopedServices.GetRequiredService<IdentityDbContext>();
+        var configuration = scopedServices.GetRequiredService<IConfiguration>();
+        if ((await db.Database.GetPendingMigrationsAsync(ct)).Any())
+            throw new InvalidOperationException("Deployment bootstrap requires the current Identity schema.");
+
+        // Do not report a brand-new installation ready without its initial
+        // operator. Existing identities (even disabled) are never re-granted.
+        if (!await db.Users.AnyAsync(x => x.UserType == Modules.System.Identity.Domain.Entities.UserType.System, ct) &&
+            !configuration.GetValue<bool>("Identity:Bootstrap:InitialSystemAdmin:Enabled"))
+            throw new InvalidOperationException("A fresh deployment requires explicitly enabled initial System Admin bootstrap.");
+
+        if (configuration.GetValue<bool>("Identity:Bootstrap:InitialSystemAdmin:Enabled"))
+            _ = InitialSystemAdministratorBootstrap.ReadCredentials(configuration);
+
+        using var bootstrapWrites = scopedServices.GetRequiredService<Interceptors.TrustedTenantWriteScope>()
+            .BeginBootstrapWrites();
+        ct.ThrowIfCancellationRequested();
+        await scopedServices.GetRequiredService<DefaultIdentitySeedContributor>().SeedAsync(scopedServices, ct);
+        ct.ThrowIfCancellationRequested();
+    }
+
     /// <summary>Explicit deployment must reach latest schema or stop before writes.</summary>
     public static async Task EnsureDeploymentMigrationAllowedAsync(
         IdentityDbContext db, bool allowCodeUniquenessMigration, CancellationToken ct = default)
