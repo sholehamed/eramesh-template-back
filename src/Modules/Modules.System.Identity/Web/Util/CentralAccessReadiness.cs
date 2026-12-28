@@ -58,9 +58,18 @@ public static class CentralAccessReadiness
             system.Changes.Count > 0 && systemConflict == 0 && systemPending == 0;
         var tenantReady = tenant.CanApply && !tenant.HasPending &&
             tenant.Changes.Count > 0 && tenantConflict == 0 && tenantPending == 0;
+        // Compare with the authoritative route/permission contract rather
+        // than a stale count. Duplicate, missing or replaced routes fail even
+        // when a report claims all of its rows are ready.
+        var expectedRoutes = TenantWorkspaceNavigationService.RoutePermissions;
         var navigationReady = navigation.ReadyForDynamicPilot &&
-            navigation.RequiredRoutes == 6 && navigation.ReadyRoutes == 6 &&
-            navigation.Routes.Count == 6 && navConflict == 0;
+            navigation.RequiredRoutes == expectedRoutes.Count &&
+            navigation.ReadyRoutes == expectedRoutes.Count &&
+            navigation.Routes.Count == expectedRoutes.Count &&
+            navigation.Routes.Select(x => x.Route).Distinct(StringComparer.Ordinal).Count() == expectedRoutes.Count &&
+            navigation.Routes.All(x => expectedRoutes.TryGetValue(x.Route, out var permission) &&
+                StringComparer.Ordinal.Equals(x.RequiredPermission, permission)) &&
+            navConflict == 0;
         var endpointReady = runtime.ReadyForGranularEnforcement &&
             runtime.DiscoveredFeatureEndpoints > 0 &&
             runtime.ReadyFeatureEndpoints == runtime.DiscoveredFeatureEndpoints &&

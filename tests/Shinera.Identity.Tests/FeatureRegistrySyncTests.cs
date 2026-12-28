@@ -63,10 +63,10 @@ public sealed class FeatureRegistrySyncTests
     public void Tenant_navigation_routes_are_exact_system_defined_page_contracts()
     {
         var routePolicy = TenantWorkspaceNavigationService.RoutePermissions;
-        Assert.Equal(6, routePolicy.Count);
+        Assert.Equal(7, routePolicy.Count);
         Assert.Equal(new[] {
             "/dashboard", "/dashboard/branches", "/dashboard/business",
-            "/dashboard/groups", "/dashboard/members", "/dashboard/roles"
+            "/dashboard/groups", "/dashboard/members", "/dashboard/roles", "/dashboard/subscription"
         }, routePolicy.Keys.OrderBy(x => x, StringComparer.Ordinal));
         Assert.Equal(3, routePolicy.Count(x => x.Value is null));
         foreach (var entry in routePolicy.Where(x => x.Value is not null))

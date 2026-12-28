@@ -431,7 +431,7 @@ public sealed class FeatureRegistrySqlServerTests
                     .Select(x => x.Permission!.Code).ToListAsync());
             Assert.Equal(15, await db.Menus.CountAsync(x =>
                 x.Route != null && x.Route.StartsWith("/system/")));
-            Assert.Equal(6, await db.Menus.CountAsync(x =>
+            Assert.Equal(7, await db.Menus.CountAsync(x =>
                 x.Route != null && x.Route.StartsWith("/dashboard")));
             Assert.True((await CentralTenantNavigationReadiness.ReadAsync(db))
                 .ReadyForDynamicPilot);
@@ -659,9 +659,9 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.True(green.TenantPermissionCatalog.Ready);
             Assert.True(green.TenantNavigation.Ready);
             Assert.True(green.SystemEndpoints.Ready);
-            Assert.Equal(6, green.TenantNavigation.Observed);
+            Assert.Equal(7, green.TenantNavigation.Observed);
             Assert.Equal(1, green.SystemEndpoints.Observed);
-            Assert.Equal(21, await db.Menus.CountAsync()); // 15 System + 6 Tenant
+            Assert.Equal(22, await db.Menus.CountAsync()); // 15 System + 7 Tenant
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
@@ -903,7 +903,7 @@ public sealed class FeatureRegistrySqlServerTests
 
             var missing = await CentralTenantNavigationReadiness.ReadAsync(db);
             Assert.False(missing.ReadyForDynamicPilot);
-            Assert.Equal(6, missing.RequiredRoutes);
+            Assert.Equal(7, missing.RequiredRoutes);
             Assert.Equal(0, missing.ReadyRoutes);
             Assert.All(missing.Routes,
                 r => Assert.Contains("menu_missing", r.Issues));
@@ -941,9 +941,9 @@ public sealed class FeatureRegistrySqlServerTests
 
             var ready = await CentralTenantNavigationReadiness.ReadAsync(db);
             Assert.True(ready.ReadyForDynamicPilot);
-            Assert.Equal(6, ready.ReadyRoutes);
+            Assert.Equal(7, ready.ReadyRoutes);
             Assert.All(ready.Routes, r => Assert.Equal("ready", r.Status));
-            Assert.Equal(6, await db.Menus.CountAsync());
+            Assert.Equal(7, await db.Menus.CountAsync());
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
             // Additional, unreviewed PAGE Permission link must block dynamic
