@@ -143,7 +143,7 @@ public sealed class PlanCatalog : EndpointGroupBase
             : Results.NotFound();
     }
 
-    private static async Task<IResult> ListPendingOrders(
+    public static async Task<IResult> ListPendingOrders(
         ITenantContext actor, IdentityDbContext db, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
@@ -174,19 +174,19 @@ public sealed class PlanCatalog : EndpointGroupBase
         }
     }
 
-    private static async Task<IResult> List(
+    public static async Task<IResult> List(
         ITenantContext actor, IdentityDbContext db, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.READ", ct)) return Results.Forbid();
         return Results.Ok(await new SystemPlanCatalogAdminService(db).ListAsync(ct));
     }
 
-    private static async Task<IResult> EligibleModules(
+    public static async Task<IResult> EligibleModules(
         ITenantContext actor, IdentityDbContext db, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.READ", ct)) return Results.Forbid();
         return Results.Ok(await new SystemPlanCatalogAdminService(db).CommercialModulesAsync(ct));
     }
 
@@ -244,22 +244,22 @@ public sealed class PlanCatalog : EndpointGroupBase
         }
     }
 
-    private static async Task<IResult> ReadDraft(
+    public static async Task<IResult> ReadDraft(
         ITenantContext actor, IdentityDbContext db, HttpContext http,
         Guid versionId, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.READ", ct)) return Results.Forbid();
         var draft = await new SystemPlanCatalogAdminService(db).ReadDraftAsync(versionId, ct);
         return draft is null ? Results.NotFound() : Results.Ok(draft);
     }
 
-    private static async Task<IResult> Preview(
+    public static async Task<IResult> Preview(
         ITenantContext actor, IdentityDbContext db, HttpContext http,
         Guid versionId, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.READ", ct)) return Results.Forbid();
         return Results.Ok(await new SystemPlanCatalogAdminService(db)
             .PreviewAsync(versionId, ct));
     }
