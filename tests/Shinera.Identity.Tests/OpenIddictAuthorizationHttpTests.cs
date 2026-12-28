@@ -24,6 +24,7 @@ using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Web.Endpoints;
 using Modules.System.Identity.Web.Util;
 using OpenIddict.Abstractions;
+using OpenIddict.Validation.AspNetCore;
 using Xunit;
 
 public sealed class OpenIddictAuthorizationHttpTests
@@ -76,6 +77,40 @@ public sealed class OpenIddictAuthorizationHttpTests
         var token = await harness.ExchangeAsync(code, harness.Verifier);
         Assert.Equal(HttpStatusCode.BadRequest, token.StatusCode);
         Assert.Contains("invalid_grant", await token.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Access_token_stays_invalid_after_account_is_reactivated(bool tenant)
+    {
+        await using var harness = await Harness.StartAsync();
+        var cookie = tenant ? await harness.SignInAsTenantAsync() : await harness.SignInAsSystemAsync();
+        var response = await harness.AuthorizeAsync(cookie, tenant: tenant);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var code = QueryHelpers.ParseQuery(response.Headers.Location!.Query)["code"].ToString();
+        var token = await harness.ExchangeAsync(code, harness.Verifier);
+        Assert.Equal(HttpStatusCode.OK, token.StatusCode);
+        using var body = JsonDocument.Parse(await token.Content.ReadAsStringAsync());
+        var access = body.RootElement.GetProperty("access_token").GetString()!;
+        using var jwt = JsonDocument.Parse(WebEncoders.Base64UrlDecode(access.Split('.')[1]));
+        Assert.True(jwt.RootElement.TryGetProperty(IdentityPrincipalDestinations.AccessSessionClaim, out _));
+        Assert.False(jwt.RootElement.TryGetProperty("security_stamp", out _));
+        Assert.Equal(HttpStatusCode.OK, await harness.ProbeAccessAsync(access));
+
+        await harness.SetAccountStateAsync(tenant, false);
+        Assert.Equal(HttpStatusCode.Unauthorized, await harness.ProbeAccessAsync(access));
+        await harness.SetAccountStateAsync(tenant, true);
+        Assert.Equal(HttpStatusCode.Unauthorized, await harness.ProbeAccessAsync(access));
+
+        var freshCookie = tenant ? await harness.SignInAsTenantAsync() : await harness.SignInAsSystemAsync();
+        var freshResponse = await harness.AuthorizeAsync(freshCookie, tenant: tenant);
+        var freshCode = QueryHelpers.ParseQuery(freshResponse.Headers.Location!.Query)["code"].ToString();
+        var freshToken = await harness.ExchangeAsync(freshCode, harness.Verifier);
+        Assert.Equal(HttpStatusCode.OK, freshToken.StatusCode);
+        using var freshBody = JsonDocument.Parse(await freshToken.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, await harness.ProbeAccessAsync(
+            freshBody.RootElement.GetProperty("access_token").GetString()!));
     }
 
     [Fact]
@@ -225,7 +260,8 @@ public sealed class OpenIddictAuthorizationHttpTests
                 sp.GetRequiredService<IdentityDbContext>());
             builder.Services.AddSingleton<ISystemTenantScope, DefaultSystemTenantScope>();
             builder.Services.AddScoped<IIdentityPrincipalFactory, IdentityPrincipalFactory>();
-            builder.Services.AddScoped<IIdentitySessionValidator, IdentitySessionValidator>();
+            builder.Services.AddScoped<IdentitySessionValidator>();
+            builder.Services.AddScoped<IIdentitySessionValidator>(sp => sp.GetRequiredService<IdentitySessionValidator>());
 
             builder.Services.AddOpenIddict()
                 .AddCore(options => options.UseEntityFrameworkCore()
@@ -244,6 +280,13 @@ public sealed class OpenIddictAuthorizationHttpTests
                     options.UseAspNetCore()
                         .EnableAuthorizationEndpointPassthrough()
                         .EnableTokenEndpointPassthrough();
+                })
+                .AddValidation(options =>
+                {
+                    options.UseLocalServer();
+                    options.UseAspNetCore();
+                    options.AddEventHandler<OpenIddict.Validation.OpenIddictValidationEvents.ValidateTokenContext>(handler =>
+                        handler.UseScopedHandler<NativeAccessSessionValidationHandler>().SetOrder(int.MaxValue - 100_000));
                 });
 
             builder.Services.AddAuthentication(
@@ -274,6 +317,11 @@ public sealed class OpenIddictAuthorizationHttpTests
             app.UseAuthentication();
             app.UseAuthorization();
 
+            app.MapGet("/__test/access", () => Results.Ok())
+                .RequireAuthorization(new Microsoft.AspNetCore.Authorization.AuthorizeAttribute
+                {
+                    AuthenticationSchemes = OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme
+                });
             new Connect().Map(app);
             app.MapPost("/api/connect/token",
                 new Auth().ExchangeAuthorizationCodeAsync).AllowAnonymous();
@@ -368,10 +416,29 @@ public sealed class OpenIddictAuthorizationHttpTests
             await db.SaveChangesAsync();
         }
 
+        public async Task SetAccountStateAsync(bool tenant, bool active)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            var user = await db.Users.IgnoreQueryFilters(["tenant"])
+                .FirstAsync(x => x.UserType == (tenant ? UserType.Tenant : UserType.System));
+            user.IsActive = active;
+            user.SecurityStamp = Guid.NewGuid().ToString("N");
+            await db.SaveChangesAsync();
+        }
+
+        public async Task<HttpStatusCode> ProbeAccessAsync(string token)
+        {
+            using var request = new HttpRequestMessage(global::System.Net.Http.HttpMethod.Get, "/__test/access");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await _client.SendAsync(request);
+            return response.StatusCode;
+        }
+
         public async Task<HttpResponseMessage> AuthorizeAsync(
             string? cookie, string redirectUri = RedirectUri,
             string clientId = ClientId, string scopes = "openid profile api",
-            bool includePkce = true)
+            bool includePkce = true, bool tenant = false)
         {
             var challenge = WebEncoders.Base64UrlEncode(
                 SHA256.HashData(Encoding.ASCII.GetBytes(Verifier)));
@@ -383,8 +450,9 @@ public sealed class OpenIddictAuthorizationHttpTests
                 ["scope"] = scopes,
                 ["state"] = "teststate123",
                 ["nonce"] = "testnonce123",
-                ["login_context"] = "system"
+                ["login_context"] = tenant ? "tenant" : "system"
             };
+            if (tenant) query["tenant"] = "tenant-a";
             if (includePkce)
             {
                 query["code_challenge"] = challenge;

@@ -56,6 +56,12 @@ public class Auth : EndpointGroupBase
             return Results.Unauthorized();
 
         var user = result.Principal;
+        // The OpenIddict Server userinfo pipeline authenticates independently
+        // from the API Validation handler, so enforce the same live epoch here.
+        var sessions = context.RequestServices.GetRequiredService<IdentitySessionValidator>();
+        if (!await sessions.IsAccessTokenCurrentAsync(user, context.RequestAborted))
+            return Results.Unauthorized();
+
         return Results.Ok(new
         {
             sub = user.GetClaim(OpenIddictConstants.Claims.Subject),
@@ -450,6 +456,7 @@ public class Auth : EndpointGroupBase
                     }));
             }
 
+            IdentityPrincipalDestinations.ApplyAccessSession(result.Principal);
             return Results.SignIn(
                 result.Principal,
                 authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
@@ -519,6 +526,7 @@ public class Auth : EndpointGroupBase
         }));
         principal.SetResources("resource_server");
 
+        IdentityPrincipalDestinations.ApplyAccessSession(principal);
         foreach (var claim in principal.Claims)
         {
             if (claim.Type is
