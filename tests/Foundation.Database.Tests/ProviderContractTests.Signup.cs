@@ -343,14 +343,6 @@ public sealed partial class ProviderContractTests
             Assert.Equal("coupon_invalid_or_expired", (await Redeem(third,
                 couponRequest with { CouponCode = expired.SecretCode }))?.Code);
 
-            if (setup.Database.IsNpgsql())
-            {
-                var partial = await coupons.IssueAsync(definition with { Title = "Partial", Value = 50m }, default);
-                Assert.True(partial.Ok, partial.Code);
-                Assert.Equal("coupon_external_settlement_unavailable", (await Redeem(third,
-                    couponRequest with { CouponCode = partial.SecretCode }))?.Code);
-            }
-
             var competing = await Task.WhenAll(Redeem(third, couponRequest), Redeem(fourth, couponRequest));
             var winner = Assert.Single(competing.Where(x => x.Ok));
             var rejected = Assert.Single(competing.Where(x => !x.Ok));
@@ -378,6 +370,86 @@ public sealed partial class ProviderContractTests
             Assert.Equal(1, (await coupons.ListAsync(default)).Single(x => x.Id == coupon.Id).SettledUses);
             Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
                 x.TenantId == third.TenantId || x.TenantId == fourth.TenantId));
+
+            // The one-use race loser can still quote with a partial discount.
+            // No use is consumed and no subscription exists until settlement.
+            var partial = await coupons.IssueAsync(definition with { Title = "Partial", Value = 50m }, default);
+            Assert.True(partial.Ok, partial.Code);
+            var paid = await Redeem(loserTenant, couponRequest with { CouponCode = partial.SecretCode });
+            Assert.True(paid.Ok, paid.Code);
+            Assert.Equal("Pending", paid.Order!.Status);
+            Assert.Equal(6000m, paid.Order.NetAmount);
+            Assert.Null(paid.SubscriptionId);
+            Assert.Equal(0, (await coupons.ListAsync(default)).Single(x => x.Id == partial.Coupon!.Id).SettledUses);
+
+            var master = DefaultSeedData.MasterTenant;
+            var admin = new User(null, "billing-admin", null, "Billing", "Admin", UserType.System)
+            {
+                NormalizedUserName = "BILLING-ADMIN", PasswordHash = "synthetic-only"
+            };
+            var adminRole = new Role(master.Id, "SuperAdmin", null) { Scope = RoleScope.System };
+            var systemModule = new Module("system", "System", null, 0);
+            var billingResource = new Resource(systemModule.Id, "plan-catalog", "Plan catalog", null, 0);
+            var settlePermission = new Permission(Guid.NewGuid(), "PLAN-CATALOG.SETTLE", billingResource.Id, "Settle", null);
+            setup.AddRange(master, admin, adminRole, systemModule, billingResource, settlePermission,
+                new UserRole(master.Id, admin.Id, adminRole.Id));
+            await setup.SaveChangesAsync();
+
+            var systemActor = new TenantContext();
+            systemActor.InitializeSystem(admin.Id, true);
+            var systemWrites = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var systemOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(systemActor, systemWrites));
+            var proof = new TenantPlanCheckoutService.ManualAttestation("synthetic-external-001", true);
+            async Task<TenantPlanCheckoutService.OrderResult> Settle(Guid id, TenantPlanCheckoutService.ManualAttestation attestation)
+            {
+                await using var db = new IdentityDbContext(systemOptions.Options, systemActor);
+                return await new TenantPlanCheckoutService(db, fixture)
+                    .AttestExternalSettlementAsync(id, admin.Id, attestation, now, default, systemActor, systemWrites);
+            }
+
+            await using (var unauthorizedDb = new IdentityDbContext(systemOptions.Options, systemActor))
+            {
+                Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(
+                    await PlanCatalog.AttestExternalReceipt(systemActor, unauthorizedDb,
+                        new DefaultHttpContext(), systemWrites, paid.Order.Id, proof, default));
+                Assert.Equal("settlement_scope_required", (await new TenantPlanCheckoutService(unauthorizedDb, fixture)
+                    .AttestExternalSettlementAsync(paid.Order.Id, admin.Id, proof, now, default)).Code);
+                var unscopedOrder = await unauthorizedDb.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
+                    .SingleAsync(x => x.Id == paid.Order.Id);
+                unscopedOrder.Status = "Cancelled";
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => unauthorizedDb.SaveChangesAsync());
+            }
+            Assert.Equal("settlement_forbidden", (await Settle(paid.Order.Id, proof)).Code);
+            setup.RolePermissions.Add(new RolePermission(master.Id, adminRole.Id, settlePermission.Id));
+            await setup.SaveChangesAsync();
+
+            Assert.Equal("invalid_receipt_attestation", (await Settle(paid.Order.Id, proof with { PaymentVerified = false })).Code);
+            var settled = await Settle(paid.Order.Id, proof);
+            Assert.True(settled.Ok, settled.Code);
+            Assert.Equal("Settled", settled.Order!.Status);
+            Assert.Equal("ExternalManual", settled.Order.SettlementKind);
+            Assert.NotNull(settled.SubscriptionId);
+            Assert.Equal("already_settled", (await Settle(paid.Order.Id, proof)).Code);
+            Assert.Equal("already_settled_conflict", (await Settle(paid.Order.Id,
+                proof with { ReceiptReference = "synthetic-conflict-002" })).Code);
+            // The same receipt cannot activate the other already quoted tenant.
+            Assert.Equal("receipt_reference_already_used", (await Settle(orderId, proof)).Code);
+            Assert.Equal(1, (await coupons.ListAsync(default)).Single(x => x.Id == partial.Coupon!.Id).SettledUses);
+
+            var plain = await Settle(orderId, proof with { ReceiptReference = "synthetic-external-003" });
+            Assert.True(plain.Ok, plain.Code);
+            Assert.Equal("Settled", plain.Order!.Status);
+            Assert.Equal(2, await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .CountAsync(x => x.TenantId == loserTenant.TenantId || x.TenantId == receipt.TenantId));
+            Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
+                x.TenantId == loserTenant.TenantId || x.TenantId == receipt.TenantId));
+            setup.UserPermissions.Add(new UserPermission
+            {
+                TenantId = master.Id, UserId = admin.Id, PermissionId = settlePermission.Id, IsGranted = false
+            });
+            await setup.SaveChangesAsync();
+            Assert.Equal("settlement_forbidden", (await Settle(paid.Order.Id, proof)).Code);
 
         }
         finally

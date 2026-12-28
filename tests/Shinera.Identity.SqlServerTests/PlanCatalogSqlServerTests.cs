@@ -2,6 +2,8 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Web.Endpoints;
 using Modules.System.Identity.Application.Features.Dashboard;
@@ -1018,23 +1020,21 @@ public sealed class PlanCatalogSqlServerTests
                 Assert.Empty(await other.TenantPlanOrders.ToArrayAsync());
             }
 
-            var system = new TenantContext();
-            system.InitializeSystem(Guid.NewGuid(), true);
+            var (system, writes, systemOptions, attestor) = await SeedBillingAdministratorAsync(db);
             Guid subscriptionId;
-            await using (var systemDb = new IdentityDbContext(opts, system))
+            await using (var systemDb = new IdentityDbContext(systemOptions, system))
             {
                 var checkout = new TenantPlanCheckoutService(systemDb, sources);
                 Assert.Contains(await checkout.ListForSystemAsync("Pending", CancellationToken.None),
                     x => x.Id == orderId);
                 var noAttestation = await checkout.AttestExternalSettlementAsync(
-                    orderId, Guid.NewGuid(), new("receipt-101", false),
-                    now.AddMinutes(5), CancellationToken.None);
+                    orderId, attestor, new("receipt-101", false),
+                    now.AddMinutes(5), CancellationToken.None, system, writes);
                 Assert.False(noAttestation.Ok);
 
-                var attestor = Guid.NewGuid();
                 var paid = await checkout.AttestExternalSettlementAsync(
                     orderId, attestor, new("receipt-101", true),
-                    now.AddMinutes(5), CancellationToken.None);
+                    now.AddMinutes(5), CancellationToken.None, system, writes);
                 Assert.True(paid.Ok, paid.Code);
                 Assert.Equal("Settled", paid.Order!.Status);
                 Assert.Equal("ExternalManual", paid.Order.SettlementKind);
@@ -1042,14 +1042,14 @@ public sealed class PlanCatalogSqlServerTests
 
                 var replay = await checkout.AttestExternalSettlementAsync(
                     orderId, attestor, new("receipt-101", true),
-                    now.AddMinutes(6), CancellationToken.None);
+                    now.AddMinutes(6), CancellationToken.None, system, writes);
                 Assert.True(replay.Ok);
                 Assert.Equal("already_settled", replay.Code);
                 Assert.Equal(subscriptionId, replay.SubscriptionId);
 
                 var differentReceipt = await checkout.AttestExternalSettlementAsync(
                     orderId, attestor, new("receipt-102", true),
-                    now.AddMinutes(7), CancellationToken.None);
+                    now.AddMinutes(7), CancellationToken.None, system, writes);
                 Assert.Equal("already_settled_conflict", differentReceipt.Code);
 
                 var settled = await systemDb.TenantPlanOrders
@@ -1090,7 +1090,8 @@ public sealed class PlanCatalogSqlServerTests
                 Assert.False(production.HasCommercialEntitlement);
                 Assert.Empty(production.ModuleCodes);
             }
-            Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToArrayAsync());
+            var systemGrant = Assert.Single(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToArrayAsync());
+            Assert.Equal(DefaultSeedData.MasterTenant.Id, systemGrant.TenantId);
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToArrayAsync());
             Assert.Empty(await db.TenantModules.ToArrayAsync());
         });
@@ -1282,8 +1283,6 @@ public sealed class PlanCatalogSqlServerTests
             var tenantContext = new TenantContext();
             tenantContext.InitializeTenant(Guid.NewGuid(), tenant.Id, [tenant.Id],
                 [tenant.Id], tenant.Id);
-            var systemContext = new TenantContext();
-            systemContext.InitializeSystem(Guid.NewGuid(), true);
             var opts = new DbContextOptionsBuilder<IdentityDbContext>()
                 .UseSqlServer(db.Database.GetConnectionString()).Options;
             Guid orderId;
@@ -1302,12 +1301,13 @@ public sealed class PlanCatalogSqlServerTests
             Assert.Empty(await db.CatalogCouponRedemptions
                 .IgnoreQueryFilters(["tenant"]).ToArrayAsync());
 
-            await using (var systemDb = new IdentityDbContext(opts, systemContext))
+            var (systemContext, writes, systemOptions, attestor) = await SeedBillingAdministratorAsync(db);
+            await using (var systemDb = new IdentityDbContext(systemOptions, systemContext))
             {
                 var settled = await new TenantPlanCheckoutService(systemDb, source)
-                    .AttestExternalSettlementAsync(orderId, Guid.NewGuid(),
+                    .AttestExternalSettlementAsync(orderId, attestor,
                         new("receipt-partial-101", true), now.AddMinutes(5),
-                        CancellationToken.None);
+                        CancellationToken.None, systemContext, writes);
                 Assert.True(settled.Ok, settled.Code);
                 Assert.Equal("settled_and_activated", settled.Code);
             }
@@ -1320,6 +1320,35 @@ public sealed class PlanCatalogSqlServerTests
                 Assert.True(entitlement.HasCommercialEntitlement);
             }
         });
+    }
+
+    // Exercise the real live billing authorization and tenant write guard in the
+    // legacy SQL-only regression tests, rather than a synthetic actor GUID.
+    private static async Task<(TenantContext Actor, TrustedTenantWriteScope Writes,
+        DbContextOptions<IdentityDbContext> Options, Guid UserId)> SeedBillingAdministratorAsync(IdentityDbContext setup)
+    {
+        var master = DefaultSeedData.MasterTenant;
+        var admin = new User(null, "billing-admin", null, "Billing", "Admin", UserType.System)
+        {
+            NormalizedUserName = "BILLING-ADMIN", PasswordHash = "synthetic-only"
+        };
+        var role = new Role(master.Id, "SuperAdmin", null) { Scope = RoleScope.System };
+        var systemModule = new Module("system", "System", null, 0);
+        var resource = new Resource(systemModule.Id, "plan-catalog", "Plan catalog", null, 0);
+        var permission = new Permission(Guid.NewGuid(), "PLAN-CATALOG.SETTLE", resource.Id, "Settle", null);
+        setup.AddRange(master, admin, role, systemModule, resource, permission,
+            new UserRole(master.Id, admin.Id, role.Id),
+            new RolePermission(master.Id, role.Id, permission.Id));
+        await setup.SaveChangesAsync();
+
+        var actor = new TenantContext();
+        actor.InitializeSystem(admin.Id, true);
+        var writes = new TrustedTenantWriteScope(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+        var options = new DbContextOptionsBuilder<IdentityDbContext>()
+            .UseSqlServer(setup.Database.GetConnectionString())
+            .AddInterceptors(new TenantSaveChangesInterceptor(actor, writes)).Options;
+        return (actor, writes, options, admin.Id);
     }
 
     private static async Task WithDisposableDatabaseAsync(Func<IdentityDbContext, Task> action)
