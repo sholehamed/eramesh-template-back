@@ -2,6 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence;
+using Modules.System.Identity.Web.Util;
 
 namespace Modules.System.Identity.Web.Endpoints;
 
@@ -79,6 +81,32 @@ public static class TenantWorkspacePermissionEvaluator
         }
 
         return await IsLocalOwnerAsync(current, db, ct);
+    }
+
+    internal static async Task<bool> CanManageRegisteredOwnerActionAsync(ITenantContext current, IdentityDbContext db,
+        string permission, string uiKey, CancellationToken ct, string? requiredRead = TenantWorkspacePermissionCatalog.MembersRead)
+    {
+        if (!TenantSecuritySql.Supports(db) || current.IsSystemContext ||
+            current.UserId is not Guid actor || actor == Guid.Empty ||
+            current.ActiveTenantId is not Guid tenantId || tenantId == Guid.Empty ||
+            current.HomeTenantId != tenantId || !current.WritableTenantIds.Contains(tenantId) ||
+            !current.ReadableTenantIds.Contains(tenantId))
+            return false;
+        var registered = await db.Permissions.AsNoTracking().Where(p =>
+            p.Code == permission && p.IsActive &&
+            p.Resource != null && p.Resource.IsActive && p.Resource.Code == TenantPermissionCatalogSync.ResourceCode &&
+            p.Resource.Module != null && p.Resource.Module.IsActive &&
+            p.Resource.Module.Code == TenantPermissionCatalogSync.ModuleCode &&
+            db.PermissionUiResources.Count(l => l.PermissionId == p.Id) == 1 &&
+            db.PermissionUiResources.Any(l => l.PermissionId == p.Id && l.UiResource != null &&
+                l.UiResource.IsActive && l.UiResource.ResourceId == p.ResourceId &&
+                l.UiResource.Key == uiKey &&
+                l.UiResource.Type == UiResourceType.ACTION && l.UiResource.Description == null))
+            .CountAsync(ct);
+        return registered == 1 &&
+            (requiredRead is null || await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, requiredRead, ct)) &&
+            await TenantWorkspacePermissionEvaluator.AllowsAsync(current, db, permission, ct) &&
+            await TenantWorkspacePermissionEvaluator.IsLocalOwnerAsync(current, db, ct);
     }
 
     public static Task<bool> IsLocalOwnerAsync(
