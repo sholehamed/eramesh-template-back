@@ -360,10 +360,19 @@ public static class TenantWorkspace
 
         var snapshot = await new TenantCommercialEntitlementReader(db, current)
             .ReadCurrentAsync(DateTime.UtcNow, ct: ct);
+        if (snapshot.PlanVersionId is Guid versionId)
+        {
+            var title = await db.CatalogPlanVersions.AsNoTracking()
+                .Where(v => v.Id == versionId && (v.Status == "Published" || v.Status == "Retired") &&
+                    v.PublishedAtUtc != null)
+                .Select(v => v.DisplayTitle)
+                .SingleOrDefaultAsync(ct);
+            snapshot = snapshot with { PlanTitle = string.IsNullOrWhiteSpace(title) ? null : title };
+        }
         return Results.Ok(snapshot);
     }
 
-    private static async Task<IResult> Get(
+    public static async Task<IResult> Get(
         ITenantContext current,
         IdentityDbContext db,
         HttpContext http,
@@ -383,8 +392,7 @@ public static class TenantWorkspace
         var profile = await db.BusinessProfiles.AsNoTracking()
             .Where(p => p.TenantId == tenantId)
             .Select(p => new {
-                p.DisplayName, p.ActivityType, p.City, p.Address,
-                p.RequestedPlanKey, p.RequestedBillingCycle
+                p.DisplayName, p.ActivityType, p.City, p.Address
             })
             .SingleOrDefaultAsync(cancellationToken);
         var mainBranch = await db.Branches.AsNoTracking()
@@ -394,9 +402,13 @@ public static class TenantWorkspace
         var branchesCount = await db.Branches.AsNoTracking()
             .CountAsync(b => b.TenantId == tenantId, cancellationToken);
         return Results.Ok(new {
-            tenant, profile, mainBranch, branchesCount,
-            // This is still a placeholder, NOT a confirmed paid subscription.
-            subscriptionStatus = "pending_activation"
+            tenant, mainBranch, branchesCount,
+            profile = profile is null ? null : new {
+                profile.DisplayName, profile.ActivityType, profile.City, profile.Address,
+                RequestedPlanKey = (string?)null, RequestedBillingCycle = (string?)null
+            },
+            // Deprecated compatibility keys. Billing is owner-only through /subscription/me.
+            subscriptionStatus = (string?)null
         });
     }
     public static async Task<IResult> GetBusinessProfile(ITenantContext current, IdentityDbContext db,

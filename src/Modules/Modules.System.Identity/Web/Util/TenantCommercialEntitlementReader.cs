@@ -10,7 +10,11 @@ public sealed record TenantCommercialEntitlementSnapshot(
     DateTime? StartsAtUtc, DateTime? EndsAtUtc,
     bool HasCommercialEntitlement,
     IReadOnlyList<string> ModuleCodes,
-    IReadOnlyList<ResolvedCatalogCapability> Capabilities);
+    IReadOnlyList<ResolvedCatalogCapability> Capabilities)
+{
+    // Presentation metadata only; never evidence of commercial entitlement.
+    public string? PlanTitle { get; init; }
+}
 
 /// <summary>
 /// FR-17C-1. Shadow-only commercial licensing. This does NOT gate or grant
