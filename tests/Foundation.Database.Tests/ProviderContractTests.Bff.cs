@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Modules.System.Bff;
 using Server.Bff;
 using Xunit;
@@ -33,9 +35,19 @@ public sealed partial class ProviderContractTests
             IBffAtomicTicketStore NewStore(IDataProtectionProvider keys) => postgres
                 ? new PostgreSqlBffAtomicTicketStore(connectionString, keys)
                 : new SqlServerBffAtomicTicketStore(connectionString, keys);
-            IHostedService guard = postgres
-                ? new PostgreSqlBffSchemaStartupGuard(connectionString)
-                : new SqlServerBffSchemaStartupGuard(connectionString);
+            var services = new ServiceCollection();
+            services.AddSingleton<IDataProtectionProvider>(protection);
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:Provider"] = database.Provider.ToString(),
+                ["Identity:Bff:Enabled"] = "true",
+                ["Identity:Bff:PostgreSql:Enabled"] = postgres.ToString(),
+                ["Identity:Bff:SqlServer:Enabled"] = (!postgres).ToString(),
+                ["ConnectionStrings:BffSessions"] = connectionString
+            }).Build();
+            services.AddConfiguredBffAtomicTicketStore(configuration);
+            await using var container = services.BuildServiceProvider();
+            var guard = Assert.Single(container.GetServices<IHostedService>());
             await Assert.ThrowsAsync<InvalidOperationException>(() => guard.StartAsync(default));
 
             using var resource = typeof(PostgreSqlBffAtomicTicketStore).Assembly
@@ -49,7 +61,8 @@ public sealed partial class ProviderContractTests
             await connection.ExecuteAsync(ddl);
             await guard.StartAsync(default);
 
-            var writer = NewStore(protection);
+            var writer = container.GetRequiredService<IBffAtomicTicketStore>();
+            Assert.Same(writer, container.GetRequiredService<IBffAccountSessionRevoker>());
             var reader = NewStore(protection);
             var subject = Guid.NewGuid();
             AuthenticationTicket Ticket(Guid id, string name, bool withIssue = true) => new(
