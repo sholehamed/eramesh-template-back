@@ -165,7 +165,8 @@ namespace Modules.System.Identity
             services.AddScoped<RefreshGrantValidator>();
             services.AddSingleton<ISystemTenantScope, DefaultSystemTenantScope>();
             services.AddScoped<IIdentityPrincipalFactory, IdentityPrincipalFactory>();
-            services.AddScoped<IIdentitySessionValidator, IdentitySessionValidator>();
+            services.AddScoped<IdentitySessionValidator>();
+            services.AddScoped<IIdentitySessionValidator>(sp => sp.GetRequiredService<IdentitySessionValidator>());
             services.AddScoped<IUserCredentialAuthenticator, UserCredentialAuthenticator>();
             services.AddScoped<IAuthorizationHandler, ActiveSystemAdministratorHandler>();
             // Scoped append-only writer, independent of the rejected grant transaction.
@@ -250,6 +251,8 @@ namespace Modules.System.Identity
                 .AddValidation(options =>
                 {
                     options.UseLocalServer();
+                    options.AddEventHandler<OpenIddict.Validation.OpenIddictValidationEvents.ValidateTokenContext>(handler =>
+                        handler.UseScopedHandler<NativeAccessSessionValidationHandler>().SetOrder(int.MaxValue - 100_000));
                     options.UseAspNetCore();
                 });
             services.AddAuthentication(options =>

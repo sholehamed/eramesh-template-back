@@ -348,7 +348,9 @@ public sealed class FoundationIdentityBffTwoHostTests
                 sp.GetRequiredService<IdentityDbContext>());
             identityBuilder.Services.AddSingleton<ISystemTenantScope, DefaultSystemTenantScope>();
             identityBuilder.Services.AddScoped<IIdentityPrincipalFactory, IdentityPrincipalFactory>();
-            identityBuilder.Services.AddScoped<IIdentitySessionValidator, IdentitySessionValidator>();
+            identityBuilder.Services.AddScoped<IdentitySessionValidator>();
+            identityBuilder.Services.AddScoped<IIdentitySessionValidator>(sp =>
+                sp.GetRequiredService<IdentitySessionValidator>());
 
             identityBuilder.Services.AddOpenIddict()
                 .AddCore(options => options.UseEntityFrameworkCore()

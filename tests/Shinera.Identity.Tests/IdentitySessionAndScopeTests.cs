@@ -7,6 +7,7 @@ using Modules.System.Identity.Infrastructure;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using OpenIddict.Abstractions;
+using Modules.System.Identity.Web.Util;
 using Xunit;
 
 public sealed class IdentitySessionAndScopeTests
@@ -141,6 +142,53 @@ public sealed class IdentitySessionAndScopeTests
         fixture.Save();
 
         Assert.Null(await fixture.Validator.ValidateAsync(cookie));
+    }
+
+    [Fact]
+    public async Task Access_epoch_rejects_missing_version_and_never_uses_raw_stamp()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var tenant = fixture.AddTenant("tenant-one");
+        var user = fixture.AddUser(tenant.Id, UserType.Tenant);
+        fixture.Save();
+        var identity = await fixture.Factory.CreateAsync(user, IdentityLoginContext.Tenant, tenant, 12345);
+        var validator = (IdentitySessionValidator)fixture.Validator;
+        Assert.False(await validator.IsAccessTokenCurrentAsync(identity));
+
+        IdentityPrincipalDestinations.ApplyAccessSession(identity);
+        var claim = identity.FindFirst(IdentityPrincipalDestinations.AccessSessionClaim);
+        Assert.NotNull(claim);
+        Assert.NotEqual(user.SecurityStamp, claim!.Value);
+        Assert.Equal(new[] { OpenIddictConstants.Destinations.AccessToken }, claim.GetDestinations().ToArray());
+
+        var bearer = new ClaimsPrincipal(new ClaimsIdentity(
+            identity.Claims.Where(c => c.Type != "security_stamp"), "test"));
+        Assert.True(await validator.IsAccessTokenCurrentAsync(bearer));
+        tenant.IsActive = false;
+        fixture.Save();
+        Assert.False(await validator.IsAccessTokenCurrentAsync(bearer));
+    }
+
+    [Fact]
+    public async Task Tenant_refresh_stays_invalid_after_stamp_rotation_and_reactivation()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var tenant = fixture.AddTenant("tenant-one");
+        var user = fixture.AddUser(tenant.Id, UserType.Tenant);
+        fixture.Save();
+        var original = await fixture.Factory.CreateAsync(user, IdentityLoginContext.Tenant, tenant, 12345);
+        var refresh = new RefreshGrantValidator(fixture.Db);
+        Assert.True(await refresh.IsStillAuthorizedAsync(original));
+        user.IsActive = false;
+        user.SecurityStamp = "suspended-stamp";
+        fixture.Save();
+        Assert.False(await refresh.IsStillAuthorizedAsync(original));
+        user.IsActive = true;
+        user.SecurityStamp = "resumed-stamp";
+        fixture.Save();
+        Assert.False(await refresh.IsStillAuthorizedAsync(original));
+        var fresh = await fixture.Factory.CreateAsync(user, IdentityLoginContext.Tenant, tenant, 12346);
+        Assert.True(await refresh.IsStillAuthorizedAsync(fresh));
     }
 
     [Fact]

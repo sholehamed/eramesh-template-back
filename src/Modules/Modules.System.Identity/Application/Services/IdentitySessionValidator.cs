@@ -7,7 +7,7 @@ using OpenIddict.Abstractions;
 namespace Modules.System.Identity.Application.Services;
 
 /// <summary>
-/// Revalidates an Identity Server cookie before it can authorize an OpenIddict code.
+/// Revalidates Identity Server sessions and native access token account epochs.
 /// Claims are never treated as the source of truth for account, tenant or permissions.
 /// </summary>
 public sealed class IdentitySessionValidator(
@@ -18,6 +18,26 @@ public sealed class IdentitySessionValidator(
         ClaimsPrincipal principal,
         CancellationToken cancellationToken = default)
     {
+        if (!long.TryParse(principal.FindFirstValue("auth_time"), out var authTime))
+            return null;
+
+        var account = await FindCurrentAccountAsync(principal, false, cancellationToken);
+        if (account is not { } current)
+            return null;
+
+        return await principalFactory.CreateAsync(
+            current.User, current.Context, current.Tenant, authTime, cancellationToken);
+    }
+
+    // Only call for a cryptographically validated access token. No permission
+    // snapshot is rebuilt on ordinary API requests; endpoint gates stay live.
+    public async Task<bool> IsAccessTokenCurrentAsync(
+        ClaimsPrincipal principal, CancellationToken cancellationToken = default)
+        => await FindCurrentAccountAsync(principal, true, cancellationToken) is not null;
+
+    private async Task<(User User, IdentityLoginContext Context, Tenant? Tenant)?> FindCurrentAccountAsync(
+        ClaimsPrincipal principal, bool accessToken, CancellationToken cancellationToken)
+    {
         if (principal.Identity?.IsAuthenticated != true ||
             !Guid.TryParse(principal.FindFirstValue(OpenIddictConstants.Claims.Subject), out var userId))
         {
@@ -25,11 +45,10 @@ public sealed class IdentitySessionValidator(
         }
 
         var accountType = principal.FindFirstValue("account_type");
-        var securityStamp = principal.FindFirstValue("security_stamp");
-        var authTimeValue = principal.FindFirstValue("auth_time");
+        var stamp = principal.FindFirstValue(accessToken
+            ? IdentityPrincipalDestinations.AccessSessionClaim : "security_stamp");
 
-        if (string.IsNullOrWhiteSpace(securityStamp) ||
-            !long.TryParse(authTimeValue, out var authTime))
+        if (string.IsNullOrWhiteSpace(stamp))
         {
             return null;
         }
@@ -92,16 +111,13 @@ public sealed class IdentitySessionValidator(
             user.IsLockedOut ||
             user.LockoutEndUtc.HasValue && user.LockoutEndUtc.Value > now ||
             string.IsNullOrWhiteSpace(user.SecurityStamp) ||
-            !string.Equals(user.SecurityStamp, securityStamp, StringComparison.Ordinal))
+            !string.Equals(accessToken
+                ? IdentityPrincipalDestinations.Fingerprint(user.SecurityStamp)
+                : user.SecurityStamp, stamp, StringComparison.Ordinal))
         {
             return null;
         }
 
-        return await principalFactory.CreateAsync(
-            user,
-            context,
-            tenant,
-            authTime,
-            cancellationToken);
+        return (user, context, tenant);
     }
 }
