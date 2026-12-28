@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
+using Modules.System.Identity.Web.Util;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Modules.System.Bff;
@@ -95,6 +98,16 @@ public sealed class BffTenantWorkspaceCookieBridgeMiddleware
         // principal when no Authorization header is present. TenantResolution
         // and all endpoint-level live permissions still execute normally.
         context.User = authenticated.Principal;
+        // Stable across sliding renewal; legacy tickets use protected absolute expiry.
+        string? binding = null;
+        if (authenticated.Properties is { } properties &&
+            !properties.Items.TryGetValue(BffDefaults.BranchPreferenceBindingProperty, out binding))
+            properties.Items.TryGetValue(".bff.absolute_expires_utc", out binding);
+        if (!string.IsNullOrWhiteSpace(binding) &&
+            Guid.TryParse(authenticated.Principal.FindFirst("sub")?.Value, out var actor) &&
+            Guid.TryParse(authenticated.Principal.FindFirst("tenant_id")?.Value, out var tenant) &&
+            context.RequestServices.GetService<IDataProtectionProvider>() is { } protection)
+            context.Features.Set<ITenantBranchPreference>(new BffTenantBranchPreference(context, protection, actor, tenant, binding));
         await _next(context);
     }
 }

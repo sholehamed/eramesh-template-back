@@ -28,6 +28,13 @@ namespace Foundation.Database.Tests;
 /// <summary>Same relational assertions on two real providers. Synthetic database only; never use production.</summary>
 public sealed class ProviderContractTests
 {
+    private sealed class BranchPreferenceFixture : ITenantBranchPreference
+    {
+        public Guid? Value { get; set; }
+        public Guid? Read() => Value;
+        public void Write(Guid? branchId) => Value = branchId;
+    }
+
     private sealed class RejectMainPromotion : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
     {
         public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
@@ -1252,6 +1259,17 @@ public sealed class ProviderContractTests
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.ChangeMainBranch(current, db, new DefaultHttpContext(), newMainId, mainChange, default)).StatusCode);
 
+            var preference = new BranchPreferenceFixture();
+            var memberHttp = new DefaultHttpContext();
+            memberHttp.Features.Set<ITenantBranchPreference>(preference);
+            var zero = (await TenantBranchContextReader.ReadAsync(ordinaryActor, db, newMainId, default))!;
+            Assert.Empty(zero.Items);
+            Assert.Null(zero.SelectedBranchId);
+            var ownerContext = (await TenantBranchContextReader.ReadAsync(current, db, null, default))!;
+            Assert.True(ownerContext.Items.Count > 1);
+            Assert.DoesNotContain(ownerContext.Items, x => x.Id == foreignBranch.Id);
+            Assert.Null(ownerContext.SelectedBranchId);
+
             var allocation = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBranchMemberWriter.MemberPage>>(
                 await TenantWorkspace.GetBranchMembers(current, db, new DefaultHttpContext(), newMainId, 1, default)).Value!;
             Assert.DoesNotContain(allocation.Items, x => x.Id == actor.Id);
@@ -1269,6 +1287,27 @@ public sealed class ProviderContractTests
             var granted = await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.BranchId == newMainId && x.UserId == member.Id);
             Assert.True(granted.IsAssigned);
             Assert.Equal(actor.Id, granted.CreatedBy);
+            var one = (await TenantBranchContextReader.ReadAsync(ordinaryActor, db, foreignBranch.Id, default))!;
+            Assert.Equal(newMainId, Assert.Single(one.Items).Id);
+            Assert.Equal(newMainId, one.SelectedBranchId);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.SelectBranchContext(ordinaryActor, db, memberHttp, new(newMainId), default)).StatusCode);
+            var secondBranchId = firstBranchPage.Items.First(x => x.Id != newMainId && x.Id != branchDetail.Id).Id;
+            var secondPreview = (await TenantBranchMemberWriter.ReadAsync(current, db, secondBranchId, 1, default))!;
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), secondBranchId, member.Id,
+                    new(true, secondPreview.Version), scope, default)).StatusCode);
+            var many = (await TenantBranchContextReader.ReadAsync(ordinaryActor, db, null, default))!;
+            Assert.Equal(2, many.Items.Count);
+            Assert.Null(many.SelectedBranchId);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.SelectBranchContext(ordinaryActor, db, memberHttp, new(foreignBranch.Id), default)).StatusCode);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.SelectBranchContext(ordinaryActor, db, new DefaultHttpContext(), new(newMainId), default)).StatusCode);
+            var picked = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBranchContextReader.Context>>(
+                await TenantWorkspace.SelectBranchContext(ordinaryActor, db, memberHttp, new(newMainId), default)).Value!;
+            Assert.Equal(newMainId, picked.SelectedBranchId);
+            Assert.Equal(newMainId, preference.Value);
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, member.Id,
                     new(false, allocation.Version), scope, default)).StatusCode);
@@ -1281,6 +1320,16 @@ public sealed class ProviderContractTests
             var revoked = await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.Id == granted.Id);
             Assert.False(revoked.IsAssigned);
             Assert.Equal(actor.Id, revoked.LastModifiedBy);
+            var remaining = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBranchContextReader.Context>>(
+                await TenantWorkspace.GetBranchContext(ordinaryActor, db, memberHttp, default)).Value!;
+            Assert.Equal(secondBranchId, Assert.Single(remaining.Items).Id);
+            Assert.Equal(secondBranchId, remaining.SelectedBranchId);
+            Assert.Null(preference.Value);
+            var secondCurrent = (await TenantBranchMemberWriter.ReadAsync(current, db, secondBranchId, 1, default))!;
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), secondBranchId, member.Id,
+                    new(false, secondCurrent.Version), scope, default)).StatusCode);
+            Assert.Empty((await TenantBranchContextReader.ReadAsync(ordinaryActor, db, newMainId, default))!.Items);
             await using (var denyDb = new IdentityDbContext(scopedOptions.Options, current))
             {
                 denyDb.BranchMemberships.Add(new BranchMembership { TenantId = own.Id, UserId = member.Id, BranchId = newMainId });
