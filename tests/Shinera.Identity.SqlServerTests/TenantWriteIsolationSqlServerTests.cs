@@ -31,7 +31,8 @@ public sealed class TenantWriteIsolationSqlServerTests
             await catalog.ApplyAsync(preview.Fingerprint);
             var codes = TenantWorkspacePermissionCatalog.Definitions
                 .Select(x => x.Key).ToArray();
-            Assert.Equal(17, codes.Length);
+            Assert.Equal(18, codes.Length);
+            Assert.Contains("TENANT.MEMBERS.UPDATE", codes);
 
             var id = Guid.NewGuid();
             var owner = new User(id, "new-tenant-owner", "owner@example.test",
@@ -51,7 +52,8 @@ public sealed class TenantWriteIsolationSqlServerTests
             var permissions = await guarded.Permissions
                 .Include(x => x.Resource).ThenInclude(x => x!.Module)
                 .Where(x => codes.Contains(x.Code)).ToListAsync();
-            Assert.Equal(17, permissions.Count);
+            Assert.Equal(codes.OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                permissions.Select(x => x.Code).OrderBy(x => x, StringComparer.Ordinal).ToArray());
             guarded.Tenants.Add(account);
             guarded.Users.Add(owner);
             guarded.Roles.Add(ownerRole);
@@ -62,7 +64,7 @@ public sealed class TenantWriteIsolationSqlServerTests
                 { Permission = permission });
             await guarded.SaveChangesAsync();
 
-            Assert.Equal(17, await guarded.RolePermissions
+            Assert.Equal(codes.Length, await guarded.RolePermissions
                 .IgnoreQueryFilters(["tenant"])
                 .CountAsync(x => x.TenantId == id && x.RoleId == ownerRole.Id));
             Assert.Empty(await guarded.RolePermissions.IgnoreQueryFilters(["tenant"])

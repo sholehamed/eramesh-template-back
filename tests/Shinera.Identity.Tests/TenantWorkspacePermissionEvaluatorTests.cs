@@ -196,6 +196,9 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         var permission = AddPermission(db, Branches);
         db.UserPermissions.Add(new UserPermission { TenantId = tenantId, UserId = actor,
             PermissionId = permission.Id, IsGranted = true, RowVersion = [1] });
+        var updatePermission = AddPermission(db, TenantWorkspacePermissionCatalog.MembersUpdate);
+        db.UserPermissions.Add(new UserPermission { TenantId = tenantId, UserId = actor,
+            PermissionId = updatePermission.Id, IsGranted = true, RowVersion = [1] });
         await db.SaveChangesAsync();
 
         var http = new DefaultHttpContext();
@@ -204,7 +207,11 @@ public sealed class TenantWorkspacePermissionEvaluatorTests
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(envelope.Value,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         var items = json.RootElement.GetProperty("entries").EnumerateArray().ToArray();
-        Assert.Equal(17, items.Length);
+        Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Select(x => x.Key).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            items.Select(x => x.GetProperty("key").GetString()).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        var update = Assert.Single(items, x => x.GetProperty("key").GetString() == TenantWorkspacePermissionCatalog.MembersUpdate);
+        Assert.Equal("ACTION", update.GetProperty("kind").GetString());
+        Assert.False(update.GetProperty("allowed").GetBoolean());
         Assert.False(items.Single(x => x.GetProperty("key").GetString() == Branches)
             .GetProperty("allowed").GetBoolean());
         Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());

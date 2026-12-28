@@ -439,7 +439,8 @@ public sealed class FeatureRegistrySqlServerTests
             var tenantCodes = Modules.System.Identity.Web.Endpoints
                 .TenantWorkspacePermissionCatalog.Definitions
                 .Select(x => x.Key).ToArray();
-            Assert.Equal(17, await db.Permissions.CountAsync(x =>
+            Assert.Contains("TENANT.MEMBERS.UPDATE", tenantCodes);
+            Assert.Equal(tenantCodes.Length, await db.Permissions.CountAsync(x =>
                 tenantCodes.Contains(x.Code)));
             Assert.False(await Modules.System.Identity.Infrastructure.Persistence
                 .InitialAccessBootstrap.SeedFreshInstallAsync(db));
@@ -740,14 +741,18 @@ public sealed class FeatureRegistrySqlServerTests
             var preview = await registry.PreviewAsync();
             Assert.True(preview.CanApply);
             Assert.True(preview.HasPending);
-            Assert.Equal(53, preview.Changes.Count); // module + resource + 17x(permission, UI, link)
+            Assert.Equal(2 + 3 * TenantWorkspacePermissionCatalog.Definitions.Count, preview.Changes.Count); // module + resource + each permission/UI/link
             Assert.Empty(await db.Permissions.AsNoTracking().ToListAsync());
 
             var accepted = await registry.ApplyAsync(preview.Fingerprint);
             Assert.True(accepted.CanApply);
-            Assert.Equal(17, await db.Permissions.CountAsync());
-            Assert.Equal(17, await db.UiResources.CountAsync());
-            Assert.Equal(17, await db.PermissionUiResources.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.Permissions.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.UiResources.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.PermissionUiResources.CountAsync());
+            var memberUpdate = await db.Permissions.SingleAsync(x => x.Code == "TENANT.MEMBERS.UPDATE");
+            var updateUi = await db.UiResources.SingleAsync(x => x.Key == "tenant.workspace.members.update");
+            Assert.Equal(UiResourceType.ACTION, updateUi.Type);
+            Assert.True(await db.PermissionUiResources.AnyAsync(l => l.PermissionId == memberUpdate.Id && l.UiResourceId == updateUi.Id));
             Assert.Single(await db.Modules.ToListAsync());
             Assert.Single(await db.Resources.ToListAsync());
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
@@ -759,7 +764,7 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.False(stable.HasPending);
             Assert.NotEqual(preview.Fingerprint, stable.Fingerprint);
             await registry.ApplyAsync(stable.Fingerprint);
-            Assert.Equal(17, await db.Permissions.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.Permissions.CountAsync());
 
             var p = await db.Permissions.SingleAsync(x =>
                 x.Code == TenantWorkspacePermissionCatalog.MembersRead);
@@ -853,7 +858,7 @@ public sealed class FeatureRegistrySqlServerTests
             // or silently adopt the cross-link. No UI/role grants are changed.
             var denied = await registry.ApplyAsync(stable.Fingerprint);
             Assert.False(denied.CanApply);
-            Assert.Equal(18, await db.PermissionUiResources.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count + 1, await db.PermissionUiResources.CountAsync());
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
             // A foreign link is still a Conflict when the intended link is
@@ -866,7 +871,7 @@ public sealed class FeatureRegistrySqlServerTests
                 x.Entity == "PermissionUiResource" && x.State == "Conflict" &&
                 x.Key == TenantWorkspacePermissionCatalog.MembersRead +
                     " -> tenant.workspace.members");
-            Assert.Equal(17, await db.PermissionUiResources.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.PermissionUiResources.CountAsync());
 
             // Explicit fixture cleanup only: never auto-delete external
             // links from any real Tenant or System catalog.
@@ -880,7 +885,7 @@ public sealed class FeatureRegistrySqlServerTests
             var restored = await registry.PreviewAsync();
             Assert.True(restored.CanApply);
             Assert.False(restored.HasPending);
-            Assert.Equal(17, await db.PermissionUiResources.CountAsync());
+            Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Count, await db.PermissionUiResources.CountAsync());
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
         });
     }

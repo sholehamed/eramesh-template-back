@@ -1485,6 +1485,41 @@ public sealed class ProviderContractTests
                 TenantPendingMemberWriter.CreateAsync(current, db, hasher, input with { UserName = "INVITE.STAFF" }));
             var noEmail = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
                 new("no.email", null, "No", "Email"));
+            var profileHttp = new DefaultHttpContext();
+            var profile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberProfileWriter.Profile>>(
+                await TenantWorkspace.GetMemberProfile(current, db, profileHttp, noEmail.Id, default)).Value!;
+            Assert.Equal("no-store", profileHttp.Response.Headers.CacheControl.ToString());
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMemberProfile(current, db, profileHttp, foreign.Id, default)).StatusCode);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMemberProfile(current, db, profileHttp, owner.Id, default)).StatusCode);
+            var prior = await db.Users.AsNoTracking().SingleAsync(u => u.Id == noEmail.Id);
+            var rename = new TenantMemberProfileWriter.UpdateRequest("Edited", "Names", profile.Version);
+            var updated = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberProfileWriter.Profile>>(
+                await TenantWorkspace.UpdateMemberProfile(current, db, profileHttp, noEmail.Id, rename, default)).Value!;
+            Assert.Equal("Edited", updated.FirstName);
+            Assert.NotEqual(profile.Version, updated.Version);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateMemberProfile(current, db, profileHttp, noEmail.Id, rename, default)).StatusCode);
+            var after = await db.Users.AsNoTracking().SingleAsync(u => u.Id == noEmail.Id);
+            Assert.Equal(prior.PasswordHash, after.PasswordHash);
+            Assert.Equal(prior.SecurityStamp, after.SecurityStamp);
+            Assert.Equal(prior.UserName, after.UserName);
+            Assert.Equal(prior.Email, after.Email);
+            Assert.False(after.IsActive);
+            var deniedUpdate = await setup.Permissions.SingleAsync(x => x.Code == TenantWorkspacePermissionCatalog.MembersUpdate);
+            var deniedOverride = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = deniedUpdate.Id, IsGranted = false };
+            setup.UserPermissions.Add(deniedOverride);
+            await setup.SaveChangesAsync();
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateMemberProfile(current, db, profileHttp, noEmail.Id,
+                    rename with { ExpectedVersion = updated.Version }, default)).StatusCode);
+            setup.UserPermissions.Remove(deniedOverride);
+            await setup.SaveChangesAsync();
+            var profileAudit = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberAuditReader.Page>>(
+                await TenantWorkspace.GetMemberAudit(current, db, profileHttp, memberId: noEmail.Id)).Value!;
+            Assert.Single(profileAudit.Items, x => x.Action == "update");
+
             var sender = new InvitationFixtureSender();
             await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
                 TenantMemberInvitationWriter.InviteAsync(current, db, sender, noEmail.Id));

@@ -51,7 +51,12 @@ public sealed class TenantRolePermissionMatrixTests
         var http = new DefaultHttpContext();
         var response = Assert.IsType<Ok<TenantWorkspace.TenantRolePermissionMatrix>>(
             await TenantWorkspace.GetRolePermissions(current, db, http, operatorRole.Id, default));
-        Assert.Equal(17, response.Value!.Permissions.Count);
+        Assert.Equal(TenantWorkspacePermissionCatalog.Definitions.Select(x => x.Key).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            response.Value!.Permissions.Select(x => x.Code).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        var update = Assert.Single(response.Value.Permissions, x => x.Code == TenantWorkspacePermissionCatalog.MembersUpdate);
+        Assert.Equal("ACTION", update.Kind);
+        Assert.False(update.Registered);
+        Assert.False(update.Granted);
         Assert.Equal("Operator", response.Value.RoleName);
         var group = Assert.Single(response.Value.Permissions.Where(x =>
             x.Code == TenantWorkspacePermissionCatalog.GroupsRead));
