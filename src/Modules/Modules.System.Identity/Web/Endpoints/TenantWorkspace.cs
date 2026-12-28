@@ -290,14 +290,14 @@ public static class TenantWorkspace
     /// FR-17D-2B: Tenant OWNER only, no TenantId query parameter, no writes,
     /// and never an authorization substitute for business commands.
     /// </summary>
-    private static async Task<IResult> GetCurrentSubscriptionUsage(
+    public static async Task<IResult> GetCurrentSubscriptionUsage(
         ITenantContext current,
         IdentityDbContext db,
         HttpContext http,
         CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await CanCheckoutAsync(current, db, ct))
+        if (!await CanReadOrdersAsync(current, db, ct))
             return DeniedAfterAuthentication();
 
         var projection = await new TenantUsageProjectionReader(db, current)
@@ -305,15 +305,14 @@ public static class TenantWorkspace
         return Results.Ok(projection);
     }
 
-    private static async Task<IResult> GetSubscriptionShadow(
+    public static async Task<IResult> GetSubscriptionShadow(
         ITenantContext current,
         IdentityDbContext db,
         HttpContext http,
         CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (current.IsSystemContext || current.ActiveTenantId is not Guid tenantId ||
-            !current.ReadableTenantIds.Contains(tenantId))
+        if (!await CanReadOrdersAsync(current, db, ct))
             return DeniedAfterAuthentication();
 
         var snapshot = await new TenantCommercialEntitlementReader(db, current)

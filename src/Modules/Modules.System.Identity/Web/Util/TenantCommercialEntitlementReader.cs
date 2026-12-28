@@ -55,7 +55,11 @@ public sealed class TenantCommercialEntitlementReader(
                 hasPending ? "awaiting_verified_settlement" : "no_active_subscription");
         }
 
-        if (current.StartsAtUtc > nowUtc || current.EndsAtUtc <= nowUtc ||
+        if (current.EndsAtUtc <= nowUtc)
+            return Unlicensed("Inactive", "subscription_expired",
+                current.Id, current.PlanVersionId, current.StartsAtUtc, current.EndsAtUtc);
+
+        if (current.StartsAtUtc > nowUtc ||
             current.ActivatedAtUtc is null || current.ActivatedAtUtc > nowUtc)
             return Unlicensed("Inactive", "outside_subscription_period",
                 current.Id, current.PlanVersionId, current.StartsAtUtc, current.EndsAtUtc);

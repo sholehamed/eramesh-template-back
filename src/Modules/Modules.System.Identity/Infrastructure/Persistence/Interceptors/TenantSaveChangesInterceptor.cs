@@ -76,6 +76,13 @@ public sealed class TenantSaveChangesInterceptor(
 
             if (trustedWrites.HasSettlementIntent)
             {
+                if (entry.Entity is TenantSubscription && entry.State == EntityState.Modified &&
+                    (entry.Property(nameof(TenantSubscription.Status)).OriginalValue as string != "Active" ||
+                     entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                        (nameof(TenantSubscription.Status) or nameof(TenantSubscription.LastModifiedAt) or
+                         nameof(TenantSubscription.LastModifiedBy) or nameof(TenantSubscription.LastModifiedByIp)))))
+                    throw new UnauthorizedAccessException("An ended subscription's historical period is immutable.");
+
                 if (!trustedWrites.AllowsSettlementMutation(tenant, entry.Entity, entry.State) ||
                     (entry.Entity is TenantPlanOrder &&
                      (entry.Property(nameof(TenantPlanOrder.Status)).OriginalValue as string != "Pending" ||
