@@ -47,6 +47,10 @@ public static class TenantWorkspace
             .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", UpdateBusinessProfile)
             .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branch-context", GetBranchContext)
+            .RequireAuthorization().Produces<TenantBranchContextReader.Context>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/branch-context", SelectBranchContext)
+            .RequireAuthorization().Produces<TenantBranchContextReader.Context>().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", GetBranches)
             .RequireAuthorization()
             .Produces<List<WorkspaceBranchDto>>(StatusCodes.Status200OK)
@@ -422,6 +426,44 @@ public static class TenantWorkspace
         var branch = await db.Branches.AsNoTracking()
             .SingleOrDefaultAsync(b => b.Id == id && b.TenantId == tenantId, ct);
         return branch is null ? Results.NotFound() : Results.Ok(BranchDto(branch));
+    }
+
+    // Self-context; no branch-administration grant needed.
+    public static async Task<IResult> GetBranchContext(ITenantContext current, IdentityDbContext db, HttpContext http,
+        CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var preference = http.Features.Get<ITenantBranchPreference>();
+        var preferred = preference?.Read();
+        try
+        {
+            var result = await TenantBranchContextReader.ReadAsync(current, db, preferred, ct);
+            if (result is null) return DeniedAfterAuthentication();
+            if (preferred is not null && !result.Items.Any(x => x.Id == preferred))
+                preference?.Write(null);
+            return Results.Ok(result);
+        }
+        catch (BranchContextLimitException) { return Results.Conflict(); }
+    }
+
+    public static async Task<IResult> SelectBranchContext(ITenantContext current, IdentityDbContext db, HttpContext http,
+        TenantBranchContextReader.Selection request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var preference = http.Features.Get<ITenantBranchPreference>();
+        // Bearer clients may read eligibility, but cannot write a browser preference.
+        if (preference is null) return DeniedAfterAuthentication();
+        if (request is null || request.BranchId == Guid.Empty) return Results.BadRequest();
+        try
+        {
+            var result = await TenantBranchContextReader.ReadAsync(current, db, request.BranchId, ct);
+            if (result is null || !result.Items.Any(x => x.Id == request.BranchId))
+                return DeniedAfterAuthentication();
+            if (result.Items.Count < 2) return Results.Conflict();
+            preference.Write(request.BranchId);
+            return Results.Ok(result);
+        }
+        catch (BranchContextLimitException) { return Results.Conflict(); }
     }
 
     public static async Task<IResult> GetBranchMembers(ITenantContext current, IdentityDbContext db, HttpContext http,

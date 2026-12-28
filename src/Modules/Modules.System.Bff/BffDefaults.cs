@@ -11,6 +11,7 @@ public static class BffDefaults
     public const string CallbackPath = "/signin-oidc";
     public const string TicketCachePrefix = "foundation:bff:session:v1:";
 
+    public const string BranchPreferenceBindingProperty = ".bff.branch_preference_binding";
     internal const string LoginContextProperty = ".bff.login_context";
     internal const string TenantProperty = ".bff.tenant";
     internal const string CallbackUriProperty = ".bff.callback_uri";

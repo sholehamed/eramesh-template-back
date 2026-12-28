@@ -46,6 +46,8 @@ public sealed class SqlServerBffAtomicTicketStore(
         if (absolute <= now)
             throw new InvalidOperationException("The absolute BFF session lifetime has elapsed.");
         ticket.Properties.IssuedUtc = issued;
+        ticket.Properties.Items[BffDefaults.BranchPreferenceBindingProperty] =
+            WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         ticket.Properties.Items[AbsoluteExpiryProperty] =
             absolute.ToString("O", CultureInfo.InvariantCulture);
         var expiry = ClampAndValidateExpiry(ticket, absolute);

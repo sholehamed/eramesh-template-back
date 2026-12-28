@@ -53,6 +53,8 @@ public sealed class DistributedBffTicketStore(
             throw new InvalidOperationException("The absolute BFF session lifetime has elapsed.");
 
         ticket.Properties.IssuedUtc = issued;
+        ticket.Properties.Items[BffDefaults.BranchPreferenceBindingProperty] =
+            WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         ticket.Properties.Items[AbsoluteExpiresProperty] =
             absolute.ToString("O", CultureInfo.InvariantCulture);
 
