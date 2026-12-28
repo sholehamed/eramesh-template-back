@@ -47,6 +47,19 @@ public sealed class TenantSaveChangesInterceptor(
                     throw new UnauthorizedAccessException("Tenant reassignment is forbidden.");
             }
 
+            if (trustedWrites.HasSettlementIntent)
+            {
+                if (!trustedWrites.AllowsSettlementMutation(tenant, entry.Entity, entry.State) ||
+                    (entry.Entity is TenantPlanOrder &&
+                     (entry.Property(nameof(TenantPlanOrder.Status)).OriginalValue as string != "Pending" ||
+                      entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                          (nameof(TenantPlanOrder.Status) or nameof(TenantPlanOrder.SettledAtUtc) or
+                           nameof(TenantPlanOrder.SettlementKind) or nameof(TenantPlanOrder.SettlementReference) or
+                           nameof(TenantPlanOrder.LastModifiedBy) or nameof(TenantPlanOrder.LastModifiedAt))))))
+                    throw new UnauthorizedAccessException("Write exceeds the verified order settlement intent.");
+                continue;
+            }
+
             if (trustedWrites.IsBootstrap) continue;
 
             var target = (Guid?)scope.CurrentValue;

@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
+using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
 
@@ -163,10 +165,6 @@ public sealed class TenantPlanCheckoutService(
             }
             var net = price.Amount - discount;
             var zeroTotal = net == 0m;
-            // A partial-discount quote still needs authorized external settlement.
-            // Do not trap a PostgreSQL tenant in an order it cannot settle yet.
-            if (coupon is not null && !zeroTotal && db.Database.IsNpgsql())
-                return new OrderResult(false, "coupon_external_settlement_unavailable");
             var order = new TenantPlanOrder
             {
                 TenantId = tenantId, PlanVersionId = request.PlanVersionId,
@@ -247,7 +245,26 @@ public sealed class TenantPlanCheckoutService(
     /// </summary>
     public async Task<OrderResult> AttestExternalSettlementAsync(
         Guid orderId, Guid verifiedBySystemUserId,
-        ManualAttestation request, DateTime nowUtc, CancellationToken ct)
+        ManualAttestation request, DateTime nowUtc, CancellationToken ct,
+        ITenantContext? actor = null, TrustedTenantWriteScope? writes = null)
+    {
+        if (actor is null || writes is null || !actor.IsSystemContext ||
+            !actor.IsSuperAdmin || actor.UserId != verifiedBySystemUserId)
+            return new(false, "settlement_scope_required");
+        try
+        {
+            return await SettleCoreAsync(orderId, verifiedBySystemUserId, request, nowUtc, ct, actor, writes);
+        }
+        catch (Exception ex) when (IsCheckoutConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return new(false, "settlement_concurrent_retry");
+        }
+    }
+
+    private async Task<OrderResult> SettleCoreAsync(
+        Guid orderId, Guid verifiedBySystemUserId, ManualAttestation request,
+        DateTime nowUtc, CancellationToken ct, ITenantContext actor, TrustedTenantWriteScope writes)
     {
         if (orderId == Guid.Empty || verifiedBySystemUserId == Guid.Empty ||
             request is null || !request.PaymentVerified ||
@@ -255,13 +272,17 @@ public sealed class TenantPlanCheckoutService(
             request.ReceiptReference.Trim().Length is < 6 or > 160 ||
             request.ReceiptReference.Any(char.IsControl))
             return new(false, "invalid_receipt_attestation");
-        if (!db.Database.IsSqlServer()) return new(false, "sql_server_required");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql()) return new(false, "sql_server_required");
 
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
+            db.ChangeTracker.Clear();
             await using var transaction =
                 await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            // Revalidate live permission inside the settlement transaction.
+            if (!await PlanCatalog.CanPerformBillingAsync(actor, db, "PLAN-CATALOG.SETTLE", ct))
+                return new OrderResult(false, "settlement_forbidden");
             var order = await db.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
                 .SingleOrDefaultAsync(x => x.Id == orderId, ct);
             if (order is null) return new OrderResult(false, "order_not_found");
@@ -329,6 +350,7 @@ public sealed class TenantPlanCheckoutService(
                 });
             }
 
+            using var settlementScope = writes.BeginSettlementWrite(actor, verifiedBySystemUserId, order, reference);
             var end = order.BillingCycle == "yearly"
                 ? nowUtc.AddYears(1)
                 : nowUtc.AddMonths(1);

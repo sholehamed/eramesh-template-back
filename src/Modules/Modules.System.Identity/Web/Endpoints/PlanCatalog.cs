@@ -5,6 +5,7 @@ using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Util;
 
 namespace Modules.System.Identity.Web.Endpoints;
@@ -72,7 +73,7 @@ public sealed class PlanCatalog : EndpointGroupBase
 
     // Catalog authoring, read and settlement always enforce the live central
     // permission, even before optional granular endpoint rollout is enabled.
-    private static async Task<bool> CanPerformBillingAsync(
+    internal static async Task<bool> CanPerformBillingAsync(
         ITenantContext actor, IdentityDbContext db, string permissionCode,
         CancellationToken ct)
     {
@@ -154,8 +155,8 @@ public sealed class PlanCatalog : EndpointGroupBase
             .ListForSystemAsync("Pending", ct));
     }
 
-    private static async Task<IResult> AttestExternalReceipt(
-        ITenantContext actor, IdentityDbContext db, HttpContext http,
+    public static async Task<IResult> AttestExternalReceipt(
+        ITenantContext actor, IdentityDbContext db, HttpContext http, TrustedTenantWriteScope writes,
         Guid orderId, TenantPlanCheckoutService.ManualAttestation request,
         CancellationToken ct)
     {
@@ -166,7 +167,7 @@ public sealed class PlanCatalog : EndpointGroupBase
         try
         {
             var result = await new TenantPlanCheckoutService(db)
-                .AttestExternalSettlementAsync(orderId, systemActor, request, DateTime.UtcNow, ct);
+                .AttestExternalSettlementAsync(orderId, systemActor, request, DateTime.UtcNow, ct, actor, writes);
             return result.Ok ? Results.Ok(result) : Results.Conflict(result);
         }
         catch (DbUpdateException)

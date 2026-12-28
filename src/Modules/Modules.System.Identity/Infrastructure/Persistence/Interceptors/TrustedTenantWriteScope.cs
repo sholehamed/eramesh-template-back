@@ -18,6 +18,48 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
 
     private PlatformGrantIntent? _grantIntent;
     private TenantGrantIntent? _tenantGrantIntent;
+    private SettlementIntent? _settlementIntent;
+
+    private sealed record SettlementIntent(Guid ActorId, Guid TenantId, Guid OrderId,
+        Guid PlanVersionId, Guid? CouponId, string ReceiptReference);
+
+    // Only the independently authorized settlement writer may enter this scope.
+    // No master/tenant-wide write permission is granted.
+    internal IDisposable BeginSettlementWrite(ITenantContext subject, Guid actorId, TenantPlanOrder order,
+        string reference)
+    {
+        if (!subject.IsSystemContext || !subject.IsSuperAdmin || subject.UserId != actorId ||
+            actorId == Guid.Empty || order.TenantId == Guid.Empty || order.Id == Guid.Empty ||
+            order.PlanVersionId == Guid.Empty || order.Status != "Pending" ||
+            string.IsNullOrWhiteSpace(reference) || _settlementIntent is not null ||
+            _platformActor is not null || _tenantGrantIntent is not null || IsBootstrap)
+            throw new UnauthorizedAccessException("A verified, order-bound settlement scope is required.");
+
+        _settlementIntent = new(actorId, order.TenantId, order.Id, order.PlanVersionId, order.CouponId, reference);
+        logger.LogWarning("Order settlement scope opened for actor {ActorId}, order {OrderId}", actorId, order.Id);
+        return new GuardedScope(() => _settlementIntent = null);
+    }
+
+    internal bool HasSettlementIntent => _settlementIntent is not null;
+
+    internal bool AllowsSettlementMutation(ITenantContext subject, object entity,
+        Microsoft.EntityFrameworkCore.EntityState state) =>
+        _settlementIntent is { } intent && subject.IsSystemContext && subject.IsSuperAdmin &&
+        subject.UserId == intent.ActorId && entity switch
+        {
+            TenantPlanOrder order => state == Microsoft.EntityFrameworkCore.EntityState.Modified &&
+                order.TenantId == intent.TenantId && order.Id == intent.OrderId &&
+                order.PlanVersionId == intent.PlanVersionId && order.CouponId == intent.CouponId &&
+                order.Status == "Settled" && order.SettlementKind == "ExternalManual" &&
+                order.SettlementReference == intent.ReceiptReference && order.SettledAtUtc.HasValue,
+            TenantSubscription subscription => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
+                subscription.TenantId == intent.TenantId && subscription.SourceOrderId == intent.OrderId &&
+                subscription.PlanVersionId == intent.PlanVersionId && subscription.Status == "Active",
+            CatalogCouponRedemption redemption => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
+                redemption.TenantId == intent.TenantId && redemption.OrderId == intent.OrderId &&
+                redemption.CouponId == intent.CouponId,
+            _ => false
+        };
 
     private sealed record TenantGrantIntent(
         Guid TenantId, Guid ActorId, string Kind, Guid TargetId,
@@ -43,7 +85,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             kind is not ("UserRole" or "RolePermission" or "UserGroup" or "GroupRole" or "BranchMembership") ||
             relatedIds.Count == 0 || relatedIds.Any(id => id == Guid.Empty) ||
             relatedIds.Distinct().Count() != relatedIds.Count ||
-            _tenantGrantIntent is not null || _platformActor is not null ||
+            _tenantGrantIntent is not null || _platformActor is not null || _settlementIntent is not null ||
             IsBootstrap)
             throw new UnauthorizedAccessException(
                 "An explicit, non-nested, writable Tenant grant scope is required.");
@@ -139,6 +181,8 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
     /// <summary>For startup migrations/seeding, never for a request handler.</summary>
     internal IDisposable BeginBootstrapWrites()
     {
+        if (_settlementIntent is not null)
+            throw new UnauthorizedAccessException("Bootstrap cannot be nested in settlement.");
         _bootstrapDepth++;
         logger.LogWarning("Trusted bootstrap write scope entered");
         return new GuardedScope(() =>
@@ -157,7 +201,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
         if (!subject.IsSystemContext || !subject.IsSuperAdmin ||
             subject.UserId != actorUserId || actorUserId == Guid.Empty ||
             storageTenantId != DefaultSeedData.MasterTenant.Id ||
-            _platformActor.HasValue)
+            (_platformActor.HasValue || _settlementIntent is not null))
         {
             throw new UnauthorizedAccessException("Platform write scope requires a verified system administrator and the master storage scope.");
         }
