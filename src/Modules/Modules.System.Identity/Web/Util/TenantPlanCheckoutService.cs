@@ -75,6 +75,61 @@ public sealed class TenantPlanCheckoutService(
         _ => false
     };
 
+    /// <summary>
+    /// Cancel only an unpaid order in the live local Owner's own tenant.
+    /// No refund, subscription mutation, or coupon/code redemption is allowed.
+    /// Settlement and cancellation serialize on the same persisted order.
+    /// </summary>
+    public async Task<OrderResult> CancelPendingAsync(
+        ITenantContext actor, Guid orderId, DateTime nowUtc, CancellationToken ct)
+    {
+        if (orderId == Guid.Empty || nowUtc.Kind != DateTimeKind.Utc)
+            return new(false, "invalid_request");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_provider");
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        try
+        {
+            return await strategy.ExecuteAsync(async () =>
+            {
+                db.ChangeTracker.Clear();
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                if (!await TenantWorkspace.CanCancelOrderAsync(actor, db, ct) ||
+                    actor.ActiveTenantId is not Guid tenantId || actor.UserId is not Guid userId)
+                    return new OrderResult(false, "order_cancel_forbidden");
+
+                var order = await db.TenantPlanOrders.SingleOrDefaultAsync(
+                    x => x.TenantId == tenantId && x.Id == orderId, ct);
+                if (order is null) return new OrderResult(false, "order_not_found");
+                if (order.Status is not ("Pending" or "Cancelled") || order.NetAmount <= 0 ||
+                    order.SettledAtUtc.HasValue || order.SettlementKind is not null ||
+                    order.SettlementReference is not null || order.QuotedAtUtc > nowUtc ||
+                    await db.TenantSubscriptions.AsNoTracking().AnyAsync(x =>
+                        x.TenantId == tenantId && x.SourceOrderId == order.Id, ct) ||
+                    await db.CatalogCouponRedemptions.AsNoTracking().AnyAsync(x =>
+                        x.TenantId == tenantId && x.OrderId == order.Id, ct) ||
+                    await db.CatalogPaymentCodes.AsNoTracking().AnyAsync(x => x.RedeemedOrderId == order.Id, ct))
+                    return new OrderResult(false, "order_not_cancellable");
+
+                if (order.Status == "Cancelled")
+                    return new OrderResult(true, "already_cancelled", View(order));
+
+                order.Status = "Cancelled";
+                order.LastModifiedBy = userId;
+                order.LastModifiedAt = nowUtc;
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return new OrderResult(true, "order_cancelled", View(order));
+            });
+        }
+        catch (Exception ex) when (ex is DbUpdateConcurrencyException || IsCheckoutConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return new(false, "order_concurrent_retry");
+        }
+    }
+
     private async Task<OrderResult> CreatePendingCoreAsync(
         Guid tenantId, CreateOrder request, DateTime nowUtc, CancellationToken ct)
     {
