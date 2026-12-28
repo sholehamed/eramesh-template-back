@@ -181,8 +181,9 @@ public sealed partial class ProviderContractTests
                 var allowed = await TenantWorkspace.GetMyPlanOrders(tenantScope, orderDb, http, default);
                 Assert.Equal(200, Status(allowed));
                 Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
-                Assert.Equal(200, Status(await TenantWorkspace.GetSubscriptionShadow(
-                    tenantScope, orderDb, new DefaultHttpContext(), default)));
+                var emptySubscription = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantCommercialEntitlementSnapshot>>(
+                    await TenantWorkspace.GetSubscriptionShadow(tenantScope, orderDb, new DefaultHttpContext(), default));
+                Assert.Null(emptySubscription.Value!.PlanTitle);
                 Assert.Equal(200, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
                     tenantScope, orderDb, new DefaultHttpContext(), default)));
                 // HTTP production manifest still has no product module.
@@ -317,6 +318,16 @@ public sealed partial class ProviderContractTests
                 var memberAudit = await TenantMemberAuditReader.ReadAsync(memberDb, receipt.TenantId, 1, ordinaryMember.Id);
                 Assert.Contains(memberAudit.Items, entry => entry.Action == "password_changed" &&
                     entry.ActorUserId == ordinaryMember.Id && entry.TargetUserId == ordinaryMember.Id);
+                var summaryHttp = new DefaultHttpContext();
+                var memberSummary = await TenantWorkspace.Get(memberScope, memberDb, summaryHttp, default);
+                Assert.Equal(200, Status(memberSummary));
+                Assert.Equal("no-store", summaryHttp.Response.Headers.CacheControl.ToString());
+                var summaryJson = System.Text.Json.JsonSerializer.SerializeToElement(
+                    Assert.IsAssignableFrom<IValueHttpResult>(memberSummary).Value,
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, summaryJson.GetProperty("subscriptionStatus").ValueKind);
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, summaryJson.GetProperty("profile").GetProperty("requestedPlanKey").ValueKind);
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, summaryJson.GetProperty("profile").GetProperty("requestedBillingCycle").ValueKind);
                 Assert.Equal(403, Status(await TenantWorkspace.GetSubscriptionShadow(
                     memberScope, memberDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
@@ -648,6 +659,18 @@ public sealed partial class ProviderContractTests
             Assert.True(license.HasCommercialEntitlement, license.Reason);
             Assert.Equal("Active", license.Status);
             Assert.Equal(paidWithCode.SubscriptionId, license.SubscriptionId);
+            var paidOwnerScope = new TenantContext();
+            paidOwnerScope.InitializeTenant(paymentWinner.OwnerUserId, paymentWinner.TenantId,
+                [paymentWinner.TenantId], [paymentWinner.TenantId], paymentWinner.TenantId);
+            await using (var paidOwnerDb = new IdentityDbContext(options.Options, paidOwnerScope))
+            {
+                var paidOwnerHttp = new DefaultHttpContext();
+                var paidSnapshot = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantCommercialEntitlementSnapshot>>(
+                    await TenantWorkspace.GetSubscriptionShadow(paidOwnerScope, paidOwnerDb, paidOwnerHttp, default)).Value!;
+                Assert.Equal(version.Id, paidSnapshot.PlanVersionId);
+                Assert.Equal(version.DisplayTitle, paidSnapshot.PlanTitle);
+                Assert.Equal("no-store", paidOwnerHttp.Response.Headers.CacheControl.ToString());
+            }
             Assert.False((await ReadLicense(paymentLoser, now.AddMinutes(1))).HasCommercialEntitlement);
             // Code validity is checked at the historical settlement instant,
             // not after its own (shorter) validity window has elapsed.
