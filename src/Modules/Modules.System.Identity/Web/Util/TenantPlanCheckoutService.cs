@@ -128,9 +128,9 @@ public sealed class TenantPlanCheckoutService(
                     ? new OrderResult(true, "existing_pending", View(pending))
                     : new OrderResult(false, "pending_order_exists");
 
-            if (await db.TenantSubscriptions.AsNoTracking().AnyAsync(x =>
-                x.TenantId == tenantId && x.Status == "Active" &&
-                x.EndsAtUtc > nowUtc, ct))
+            var previous = await db.TenantSubscriptions.SingleOrDefaultAsync(x =>
+                x.TenantId == tenantId && x.Status == "Active", ct);
+            if (previous is not null && previous.EndsAtUtc > nowUtc)
                 return new OrderResult(false, "active_subscription_exists");
 
             ResolvedCatalogPlan plan;
@@ -186,6 +186,9 @@ public sealed class TenantPlanCheckoutService(
             TenantSubscription? activated = null;
             if (zeroTotal)
             {
+                // Retire the ended period before the new Active insert, within
+                // the same transaction (the filtered unique index permits one).
+                await RetireEndedPeriodAsync(previous, nowUtc, ct);
                 // The receipt refers to the server-created order itself, not
                 // a customer-provided payment / external bank transaction.
                 order.SettlementReference = "coupon:" + order.Id.ToString("N");
@@ -212,6 +215,23 @@ public sealed class TenantPlanCheckoutService(
                 zeroTotal ? "zero_total_settled_and_activated" : "created_pending",
                 View(order), activated?.Id);
         });
+    }
+
+    // Caller holds a serializable transaction and has validated the quote.
+    // Save the old row first; if settlement fails, the whole transaction rolls back.
+    private async Task RetireEndedPeriodAsync(TenantSubscription? previous,
+        DateTime nowUtc, CancellationToken ct, Guid? actorId = null)
+    {
+        if (previous is null) return;
+        if (previous.Status != "Active" || previous.EndsAtUtc > nowUtc)
+            throw new InvalidOperationException("Only an ended active subscription can be retired.");
+        previous.Status = "Expired";
+        if (actorId.HasValue)
+        {
+            previous.LastModifiedBy = actorId;
+            previous.LastModifiedAt = nowUtc;
+        }
+        await db.SaveChangesAsync(ct);
     }
 
     private async Task<bool> MatchesCouponAsync(
@@ -328,8 +348,9 @@ public sealed class TenantPlanCheckoutService(
                     return new OrderResult(false, "payment_code_invalid_or_unavailable");
                 if (code.Amount != order.NetAmount)
                     return new OrderResult(false, "payment_code_amount_mismatch");
-                if (await db.TenantSubscriptions.AsNoTracking().AnyAsync(
-                    x => x.TenantId == tenantId && x.Status == "Active", ct))
+                var previous = await db.TenantSubscriptions.SingleOrDefaultAsync(
+                    x => x.TenantId == tenantId && x.Status == "Active", ct);
+                if (previous is not null && previous.EndsAtUtc > nowUtc)
                     return new OrderResult(false, "active_subscription_exists");
 
                 try
@@ -345,6 +366,7 @@ public sealed class TenantPlanCheckoutService(
                     return new OrderResult(false, "plan_not_saleable");
                 }
 
+                CatalogCouponRedemption? redemption = null;
                 if (order.CouponId is Guid couponId)
                 {
                     var check = await CatalogCouponRules.CheckAsync(db, couponId.ToString("D"),
@@ -352,14 +374,16 @@ public sealed class TenantPlanCheckoutService(
                     if (check.Coupon is null) return new OrderResult(false, check.Error);
                     if (CatalogCouponRules.Discount(check.Coupon, order.GrossAmount) != order.DiscountAmount)
                         return new OrderResult(false, "coupon_quote_changed");
-                    db.CatalogCouponRedemptions.Add(new CatalogCouponRedemption
+                    redemption = new CatalogCouponRedemption
                     {
                         TenantId = tenantId, CouponId = couponId, OrderId = order.Id,
                         DiscountAmount = order.DiscountAmount, RedeemedAtUtc = nowUtc
-                    });
+                    };
                 }
 
-                using var intent = writes.BeginPaymentCodeRedemption(actor, order, code, reference);
+                using var intent = writes.BeginPaymentCodeRedemption(actor, order, code, reference, previous, nowUtc);
+                await RetireEndedPeriodAsync(previous, nowUtc, ct, userId);
+                if (redemption is not null) db.CatalogCouponRedemptions.Add(redemption);
                 code.RedeemedOrderId = order.Id;
                 code.RedeemedAtUtc = nowUtc;
                 order.Status = "Settled";
@@ -432,8 +456,9 @@ public sealed class TenantPlanCheckoutService(
                 .AnyAsync(x => x.Id == order.TenantId && x.IsActive, ct))
                 return new OrderResult(false, "tenant_inactive");
 
-            if (await db.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
-                .AnyAsync(x => x.TenantId == order.TenantId && x.Status == "Active", ct))
+            var previous = await db.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .SingleOrDefaultAsync(x => x.TenantId == order.TenantId && x.Status == "Active", ct);
+            if (previous is not null && previous.EndsAtUtc > nowUtc)
                 return new OrderResult(false, "active_subscription_exists");
 
             if (await db.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
@@ -457,6 +482,7 @@ public sealed class TenantPlanCheckoutService(
                 return new OrderResult(false, "plan_not_saleable");
             }
 
+            CatalogCouponRedemption? redemption = null;
             if (order.CouponId is Guid couponId)
             {
                 var check = await CatalogCouponRules.CheckAsync(db,
@@ -467,15 +493,17 @@ public sealed class TenantPlanCheckoutService(
                 if (CatalogCouponRules.Discount(check.Coupon, order.GrossAmount)
                     != order.DiscountAmount)
                     return new OrderResult(false, "coupon_quote_changed");
-                db.CatalogCouponRedemptions.Add(new CatalogCouponRedemption
+                redemption = new CatalogCouponRedemption
                 {
                     TenantId = order.TenantId, CouponId = couponId,
                     OrderId = order.Id, DiscountAmount = order.DiscountAmount,
                     RedeemedAtUtc = nowUtc
-                });
+                };
             }
 
-            using var settlementScope = writes.BeginSettlementWrite(actor, verifiedBySystemUserId, order, reference);
+            using var settlementScope = writes.BeginSettlementWrite(actor, verifiedBySystemUserId, order, reference, previous, nowUtc);
+            await RetireEndedPeriodAsync(previous, nowUtc, ct, verifiedBySystemUserId);
+            if (redemption is not null) db.CatalogCouponRedemptions.Add(redemption);
             var end = order.BillingCycle == "yearly"
                 ? nowUtc.AddYears(1)
                 : nowUtc.AddMonths(1);

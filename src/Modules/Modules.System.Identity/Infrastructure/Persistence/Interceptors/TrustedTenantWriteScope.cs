@@ -22,12 +22,13 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
     private PaymentCodeAdminIntent? _paymentCodeAdminIntent;
 
     private sealed record SettlementIntent(Guid ActorId, Guid TenantId, Guid OrderId,
-        Guid PlanVersionId, Guid? CouponId, string ReceiptReference, Guid? PaymentCodeId = null);
+        Guid PlanVersionId, Guid? CouponId, string ReceiptReference, Guid? PaymentCodeId = null,
+        Guid? ExpiredSubscriptionId = null, DateTime? ExpiredEndsAtUtc = null);
 
     // Only the independently authorized settlement writer may enter this scope.
     // No master/tenant-wide write permission is granted.
     internal IDisposable BeginSettlementWrite(ITenantContext subject, Guid actorId, TenantPlanOrder order,
-        string reference)
+        string reference, TenantSubscription? expired = null, DateTime nowUtc = default)
     {
         if (!subject.IsSystemContext || !subject.IsSuperAdmin || subject.UserId != actorId ||
             actorId == Guid.Empty || order.TenantId == Guid.Empty || order.Id == Guid.Empty ||
@@ -36,13 +37,15 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             _platformActor is not null || _tenantGrantIntent is not null || _paymentCodeAdminIntent is not null || IsBootstrap)
             throw new UnauthorizedAccessException("A verified, order-bound settlement scope is required.");
 
-        _settlementIntent = new(actorId, order.TenantId, order.Id, order.PlanVersionId, order.CouponId, reference);
+        ValidateExpiredPeriod(order, expired, nowUtc);
+        _settlementIntent = new(actorId, order.TenantId, order.Id, order.PlanVersionId, order.CouponId, reference,
+            ExpiredSubscriptionId: expired?.Id, ExpiredEndsAtUtc: expired?.EndsAtUtc);
         logger.LogWarning("Order settlement scope opened for actor {ActorId}, order {OrderId}", actorId, order.Id);
         return new GuardedScope(() => _settlementIntent = null);
     }
 
     internal IDisposable BeginPaymentCodeRedemption(ITenantContext subject, TenantPlanOrder order,
-        CatalogPaymentCode code, string reference)
+        CatalogPaymentCode code, string reference, TenantSubscription? expired = null, DateTime nowUtc = default)
     {
         if (subject.IsSystemContext || subject.UserId is not Guid actor || actor == Guid.Empty ||
             subject.ActiveTenantId != order.TenantId || subject.HomeTenantId != order.TenantId ||
@@ -54,9 +57,18 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             _tenantGrantIntent is not null || _platformActor is not null || IsBootstrap)
             throw new UnauthorizedAccessException("An authorized order-bound payment code operation is required.");
 
+        ValidateExpiredPeriod(order, expired, nowUtc);
         _settlementIntent = new(actor, order.TenantId, order.Id, order.PlanVersionId, order.CouponId,
-            reference, code.Id);
+            reference, code.Id, expired?.Id, expired?.EndsAtUtc);
         return new GuardedScope(() => _settlementIntent = null);
+    }
+
+    private static void ValidateExpiredPeriod(TenantPlanOrder order, TenantSubscription? expired, DateTime nowUtc)
+    {
+        if (expired is not null && (nowUtc.Kind != DateTimeKind.Utc ||
+            expired.Id == Guid.Empty || expired.TenantId != order.TenantId ||
+            expired.Status != "Active" || expired.EndsAtUtc > nowUtc))
+            throw new UnauthorizedAccessException("Only the exact ended tenant period may be retired.");
     }
 
     private sealed record PaymentCodeAdminIntent(Guid ActorId, Guid CodeId, bool Disable);
@@ -97,9 +109,13 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
                 order.PlanVersionId == intent.PlanVersionId && order.CouponId == intent.CouponId &&
                 order.Status == "Settled" && order.SettlementKind == (intent.PaymentCodeId.HasValue ? "PaymentCode" : "ExternalManual") &&
                 order.SettlementReference == intent.ReceiptReference && order.SettledAtUtc.HasValue,
-            TenantSubscription subscription => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
-                subscription.TenantId == intent.TenantId && subscription.SourceOrderId == intent.OrderId &&
-                subscription.PlanVersionId == intent.PlanVersionId && subscription.Status == "Active",
+            TenantSubscription subscription => subscription.TenantId == intent.TenantId &&
+                ((state == Microsoft.EntityFrameworkCore.EntityState.Added &&
+                    subscription.SourceOrderId == intent.OrderId &&
+                    subscription.PlanVersionId == intent.PlanVersionId && subscription.Status == "Active") ||
+                 (state == Microsoft.EntityFrameworkCore.EntityState.Modified &&
+                    subscription.Id == intent.ExpiredSubscriptionId &&
+                    subscription.EndsAtUtc == intent.ExpiredEndsAtUtc && subscription.Status == "Expired")),
             CatalogCouponRedemption redemption => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
                 redemption.TenantId == intent.TenantId && redemption.OrderId == intent.OrderId &&
                 redemption.CouponId == intent.CouponId,

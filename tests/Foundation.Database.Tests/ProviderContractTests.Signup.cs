@@ -181,6 +181,10 @@ public sealed partial class ProviderContractTests
                 var allowed = await TenantWorkspace.GetMyPlanOrders(tenantScope, orderDb, http, default);
                 Assert.Equal(200, Status(allowed));
                 Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
+                Assert.Equal(200, Status(await TenantWorkspace.GetSubscriptionShadow(
+                    tenantScope, orderDb, new DefaultHttpContext(), default)));
+                Assert.Equal(200, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
+                    tenantScope, orderDb, new DefaultHttpContext(), default)));
                 // HTTP production manifest still has no product module.
                 // A real owner clears the PAGE/ACTION gates but cannot buy an
                 // unregistered plan, even when its ID exists in the DB.
@@ -243,6 +247,26 @@ public sealed partial class ProviderContractTests
                     readOnly, readOnlyDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.CreateMyPlanOrder(
                     readOnly, readOnlyDb, new DefaultHttpContext(), orderRequest, default)));
+            }
+
+            var ordinaryMember = new User(receipt.TenantId, "billing-member", null,
+                "Billing", "Member", UserType.Tenant)
+            {
+                NormalizedUserName = "BILLING-MEMBER", PasswordHash = "synthetic-only", IsActive = true
+            };
+            setup.Users.Add(ordinaryMember);
+            await setup.SaveChangesAsync();
+            var memberScope = new TenantContext();
+            memberScope.InitializeTenant(ordinaryMember.Id, receipt.TenantId,
+                [receipt.TenantId], [receipt.TenantId], receipt.TenantId);
+            await using (var memberDb = new IdentityDbContext(options.Options, memberScope))
+            {
+                Assert.Equal(403, Status(await TenantWorkspace.GetSubscriptionShadow(
+                    memberScope, memberDb, new DefaultHttpContext(), default)));
+                Assert.Equal(403, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
+                    memberScope, memberDb, new DefaultHttpContext(), default)));
+                Assert.Equal(403, Status(await TenantWorkspace.GetMyPlanOrders(
+                    memberScope, memberDb, new DefaultHttpContext(), default)));
             }
 
             // Two different keys for the same fresh tenant: serializable
@@ -316,7 +340,7 @@ public sealed partial class ProviderContractTests
                 IdempotencyKey = "signup-launch-coupon-001"
             };
             async Task<TenantPlanCheckoutService.OrderResult> Redeem(
-                PublicSignup.SignupReceipt customer, TenantPlanCheckoutService.CreateOrder request)
+                PublicSignup.SignupReceipt customer, TenantPlanCheckoutService.CreateOrder request, DateTime? at = null)
             {
                 var current = new TenantContext();
                 current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
@@ -326,7 +350,7 @@ public sealed partial class ProviderContractTests
                     .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
                 await using var db = new IdentityDbContext(scoped.Options, current);
                 return await new TenantPlanCheckoutService(db, fixture)
-                    .CreatePendingAsync(customer.TenantId, request, now, default);
+                    .CreatePendingAsync(customer.TenantId, request, at ?? now, default);
             }
 
             var disabled = await coupons.IssueAsync(definition with { Title = "Disabled" }, default);
@@ -401,11 +425,11 @@ public sealed partial class ProviderContractTests
             var systemOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
                 .AddInterceptors(new TenantSaveChangesInterceptor(systemActor, systemWrites));
             var proof = new TenantPlanCheckoutService.ManualAttestation("synthetic-external-001", true);
-            async Task<TenantPlanCheckoutService.OrderResult> Settle(Guid id, TenantPlanCheckoutService.ManualAttestation attestation)
+            async Task<TenantPlanCheckoutService.OrderResult> Settle(Guid id, TenantPlanCheckoutService.ManualAttestation attestation, DateTime? at = null)
             {
                 await using var db = new IdentityDbContext(systemOptions.Options, systemActor);
                 return await new TenantPlanCheckoutService(db, fixture)
-                    .AttestExternalSettlementAsync(id, admin.Id, attestation, now, default, systemActor, systemWrites);
+                    .AttestExternalSettlementAsync(id, admin.Id, attestation, at ?? now, default, systemActor, systemWrites);
             }
 
             await using (var unauthorizedDb = new IdentityDbContext(systemOptions.Options, systemActor))
@@ -446,11 +470,11 @@ public sealed partial class ProviderContractTests
                 x.TenantId == loserTenant.TenantId || x.TenantId == receipt.TenantId));
             // Independent fixed-value code: one code, two real Tenant Owners,
             // competing for different orders with exactly the same net amount.
-            async Task<SystemPaymentCodeCatalogService.IssueResult> IssuePayment(decimal amount, DateTime? starts = null)
+            async Task<SystemPaymentCodeCatalogService.IssueResult> IssuePayment(decimal amount, DateTime? starts = null, DateTime? at = null)
             {
                 await using var db = new IdentityDbContext(systemOptions.Options, systemActor);
                 return await new SystemPaymentCodeCatalogService(db, systemActor, systemWrites)
-                    .IssueAsync(new("Prepaid test", amount, starts ?? now.AddMinutes(-1), now.AddDays(1)), now, default);
+                    .IssueAsync(new("Prepaid test", amount, starts ?? (at ?? now).AddMinutes(-1), (at ?? now).AddDays(1)), at ?? now, default);
             }
             var fifth = await RegisterAdditional("fifth", "09123456783");
             var sixth = await RegisterAdditional("sixth", "09123456784");
@@ -467,7 +491,7 @@ public sealed partial class ProviderContractTests
             Assert.True(futureCode.Ok, futureCode.Code);
 
             async Task<TenantPlanCheckoutService.OrderResult> Pay(PublicSignup.SignupReceipt customer,
-                Guid id, string? code, bool writable = true)
+                Guid id, string? code, bool writable = true, DateTime? at = null)
             {
                 var current = new TenantContext();
                 current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
@@ -477,7 +501,7 @@ public sealed partial class ProviderContractTests
                     .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
                 await using var db = new IdentityDbContext(scoped.Options, current);
                 return await new TenantPlanCheckoutService(db, fixture)
-                    .RedeemPaymentCodeAsync(current, trusted, id, code, now, default);
+                    .RedeemPaymentCodeAsync(current, trusted, id, code, at ?? now, default);
             }
             Assert.Equal("payment_code_forbidden", (await Pay(fifth, fifthQuote.Order!.Id, prepaid.SecretCode, false)).Code);
             Assert.Equal("order_not_found", (await Pay(fifth, sixthQuote.Order!.Id, prepaid.SecretCode)).Code);
@@ -553,7 +577,7 @@ public sealed partial class ProviderContractTests
             Assert.True((await ReadLicense(paymentWinner, now.AddDays(2))).HasCommercialEntitlement);
             var expiredLicense = await ReadLicense(paymentWinner, now.AddMonths(1));
             Assert.False(expiredLicense.HasCommercialEntitlement);
-            Assert.Equal("outside_subscription_period", expiredLicense.Reason);
+            Assert.Equal("subscription_expired", expiredLicense.Reason);
 
             // Simulate inconsistent persisted evidence (not a supported API).
             // Both providers must fail closed even when the order says Settled.
@@ -593,6 +617,66 @@ public sealed partial class ProviderContractTests
                 unscopedCode.Amount = 1m;
                 await Assert.ThrowsAsync<UnauthorizedAccessException>(() => adminDb.SaveChangesAsync());
             }
+
+            // The previous period ends before renewal. All three settlement
+            // modes must retain the old immutable order/period and start one
+            // fresh period only on successful settlement.
+            var renewalAt = now.AddMonths(1).AddSeconds(1);
+            var renewalRequest = orderRequest with { IdempotencyKey = "signup-renewal-000001" };
+            Assert.Equal("active_subscription_exists", (await Redeem(paymentWinner,
+                renewalRequest, now.AddMinutes(2))).Code);
+            var newQuote = await Redeem(paymentWinner, renewalRequest, renewalAt);
+            Assert.True(newQuote.Ok, newQuote.Code);
+            Assert.Equal("Pending", newQuote.Order!.Status);
+            Assert.Equal("subscription_expired", (await ReadLicense(paymentWinner, renewalAt)).Reason);
+            var renewalCode = await IssuePayment(12000m, at: renewalAt);
+            Assert.True(renewalCode.Ok, renewalCode.Code);
+            Assert.Equal("payment_code_invalid_or_unavailable",
+                (await Pay(paymentWinner, newQuote.Order.Id, prepaid.SecretCode, at: renewalAt)).Code);
+            var renewed = await Pay(paymentWinner, newQuote.Order.Id, renewalCode.SecretCode, at: renewalAt);
+            Assert.True(renewed.Ok, renewed.Code);
+            Assert.Equal("already_settled", (await Pay(paymentWinner, newQuote.Order.Id,
+                renewalCode.SecretCode, at: renewalAt)).Code);
+
+            var manualQuote = await Redeem(receipt, renewalRequest, renewalAt);
+            Assert.True(manualQuote.Ok, manualQuote.Code);
+            var manualRenewed = await Settle(manualQuote.Order!.Id,
+                proof with { ReceiptReference = "synthetic-external-renewal" }, renewalAt);
+            Assert.True(manualRenewed.Ok, manualRenewed.Code);
+
+            var renewalCoupon = await coupons.IssueAsync(definition with
+            {
+                Title = "Renewal", StartsAtUtc = renewalAt.AddMinutes(-1),
+                EndsAtUtc = renewalAt.AddDays(1)
+            }, default);
+            Assert.True(renewalCoupon.Ok, renewalCoupon.Code);
+            var freeRenewed = await Redeem(winnerTenant, renewalRequest with
+            {
+                CouponCode = renewalCoupon.SecretCode
+            }, renewalAt);
+            Assert.True(freeRenewed.Ok, freeRenewed.Code);
+
+            async Task VerifyRenewal(PublicSignup.SignupReceipt customer, Guid? oldId,
+                TenantPlanCheckoutService.OrderResult result)
+            {
+                var history = await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                    .AsNoTracking().Where(x => x.TenantId == customer.TenantId).ToArrayAsync();
+                Assert.Equal(2, history.Length);
+                var old = Assert.Single(history.Where(x => x.Status == "Expired"));
+                var active = Assert.Single(history.Where(x => x.Status == "Active"));
+                Assert.Equal(oldId, old.Id);
+                Assert.Equal(result.SubscriptionId, active.Id);
+                Assert.True(old.EndsAtUtc <= active.StartsAtUtc);
+                Assert.Equal(result.Order!.Id, active.SourceOrderId);
+                Assert.Equal("Settled", (await setup.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
+                    .AsNoTracking().SingleAsync(x => x.Id == old.SourceOrderId)).Status);
+                var current = await ReadLicense(customer, renewalAt.AddSeconds(1));
+                Assert.True(current.HasCommercialEntitlement, current.Reason);
+                Assert.Equal(active.Id, current.SubscriptionId);
+            }
+            await VerifyRenewal(paymentWinner, paidWithCode.SubscriptionId, renewed);
+            await VerifyRenewal(receipt, plain.SubscriptionId, manualRenewed);
+            await VerifyRenewal(winnerTenant, winner.SubscriptionId, freeRenewed);
 
             setup.UserPermissions.Add(new UserPermission
             {
