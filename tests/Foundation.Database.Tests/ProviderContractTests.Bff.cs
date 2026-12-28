@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
 using Infrastructure.Shared.Persistence;
@@ -23,7 +24,9 @@ public sealed partial class ProviderContractTests
         try
         {
             await db.Database.EnsureCreatedAsync();
-            using var connection = database.CreateConnection();
+            // Both reviewed provider implementations derive from DbConnection;
+            // the shared factory exposes IDbConnection for Dapper callers.
+            await using var connection = (DbConnection)database.CreateConnection();
             var connectionString = connection.ConnectionString;
             var postgres = database.Provider == DatabaseProvider.PostgreSql;
             var protection = new EphemeralDataProtectionProvider();
