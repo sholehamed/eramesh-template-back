@@ -256,3 +256,8 @@ Shared EF queries and a single SaveChanges for sibling ordering. Validate all ID
 ### Menu write version and category removal
 
 Existing eight-byte RowVersion projection is used unchanged with SQL Server rowversion and PostgreSQL xmin. New UI submits expectedVersion; stale snapshots rejected before mutation, EF concurrency exceptions mapped to 409. No schema changes. Nonempty category delete is rejected and FK remains final integrity boundary. Legacy absent expectedVersion remains compatible. Cross-row hierarchy serialization remains open; CI pending, local execution NOT RUN.
+
+
+### Pending checkout from real signup (F07.01/F07.03)
+
+Ordinary positive IRR order creation now uses the existing serialized relational transaction on both providers; explicit provider deadlock/serialization failures use the existing order conflict response, without retrying an ambiguous mutation. The actual signup provider contract continues with owner-scoped order creation and replay, independent tenant reads, competing requests and no activation. Coupon checkout and System attestation still require their separately reviewed provider/authorization adapters. PostgreSQL application startup remains independently gated. Tests are pending CI; no deployment or runtime certification.

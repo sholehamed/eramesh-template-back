@@ -216,6 +216,14 @@ public static class TenantWorkspace
         {
             return Results.Conflict(new { code = "order_concurrent_retry" });
         }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        {
+            return Results.Conflict(new { code = "order_concurrent_retry" });
+        }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        {
+            return Results.Conflict(new { code = "order_concurrent_retry" });
+        }
     }
 
     private static async Task<bool> CanCheckoutAsync(

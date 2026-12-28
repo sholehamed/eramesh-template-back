@@ -27,7 +27,7 @@ public sealed partial class ProviderContractTests
     }
 
     [Fact]
-    public async Task Public_signup_provisions_owner_and_main_branch_without_paid_entitlements_and_rolls_back()
+    public async Task Public_signup_provisions_owner_main_branch_and_pending_checkout_without_paid_entitlements()
     {
         var database = CreateDisposableDatabase();
         var options = new DbContextOptionsBuilder<IdentityDbContext>();
@@ -161,6 +161,105 @@ public sealed partial class ProviderContractTests
             Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
             Assert.False(await setup.TenantPlanOrders.IgnoreQueryFilters().AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
             Assert.False(await setup.TenantSubscriptions.IgnoreQueryFilters().AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
+
+            // Continue the actual signup -> authenticated Tenant order flow.
+            // The browser supplies selection and idempotency only; price and
+            // status come from the immutable, published server offer.
+            var now = DateTime.UtcNow;
+            var orderRequest = new TenantPlanCheckoutService.CreateOrder(
+                version.Id, "monthly", "signup-checkout-first-001");
+            var tenantScope = new TenantContext();
+            tenantScope.InitializeTenant(receipt.OwnerUserId, receipt.TenantId,
+                [receipt.TenantId], [receipt.TenantId], receipt.TenantId);
+            var orderScope = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var orderOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(tenantScope, orderScope));
+            Guid orderId;
+            await using (var orderDb = new IdentityDbContext(orderOptions.Options, tenantScope))
+            {
+                var strict = new TenantPlanCheckoutService(orderDb);
+                Assert.False((await strict.CreatePendingAsync(receipt.TenantId,
+                    orderRequest, now, default)).Ok);
+                var checkout = new TenantPlanCheckoutService(orderDb, fixture);
+                Assert.False((await checkout.CreatePendingAsync(receipt.TenantId,
+                    orderRequest with { BillingCycle = "yearly" }, now, default)).Ok);
+                Assert.Empty(await checkout.ListForTenantAsync(receipt.TenantId, default));
+
+                var created = await checkout.CreatePendingAsync(receipt.TenantId,
+                    orderRequest, now, default);
+                Assert.True(created.Ok, created.Code);
+                Assert.Equal("created_pending", created.Code);
+                var order = Assert.IsType<TenantPlanCheckoutService.OrderView>(created.Order);
+                orderId = order.Id;
+                Assert.Equal(receipt.TenantId, order.TenantId);
+                Assert.Equal(version.Id, order.PlanVersionId);
+                Assert.Equal("IRR", order.Currency);
+                Assert.Equal("Pending", order.Status);
+                Assert.Equal(12000m, order.GrossAmount);
+                Assert.Equal(0m, order.DiscountAmount);
+                Assert.Equal(12000m, order.NetAmount);
+                Assert.Null(order.SettledAtUtc);
+                Assert.Null(created.SubscriptionId);
+
+                var replay = await checkout.CreatePendingAsync(receipt.TenantId,
+                    orderRequest, now, default);
+                Assert.Equal("existing_order", replay.Code);
+                Assert.Equal(orderId, replay.Order!.Id);
+                var refresh = await checkout.CreatePendingAsync(receipt.TenantId,
+                    orderRequest with { IdempotencyKey = "signup-checkout-refresh-002" }, now, default);
+                Assert.Equal("existing_pending", refresh.Code);
+                Assert.Equal(orderId, refresh.Order!.Id);
+                var conflict = await checkout.CreatePendingAsync(receipt.TenantId,
+                    orderRequest with { BillingCycle = "yearly" }, now, default);
+                Assert.Equal("idempotency_conflict", conflict.Code);
+                Assert.Single(await checkout.ListForTenantAsync(receipt.TenantId, default));
+            }
+
+            var secondScope = new TenantContext();
+            secondScope.InitializeTenant(secondReceipt.OwnerUserId, secondReceipt.TenantId,
+                [secondReceipt.TenantId], [secondReceipt.TenantId], secondReceipt.TenantId);
+            await using (var other = new IdentityDbContext(options.Options, secondScope))
+            {
+                var checkout = new TenantPlanCheckoutService(other, fixture);
+                Assert.Empty(await checkout.ListForTenantAsync(secondReceipt.TenantId, default));
+                Assert.Empty(await checkout.ListForTenantAsync(receipt.TenantId, default));
+            }
+
+            // Two different keys for the same fresh tenant: serializable
+            // predicate reads allow at most one pending order. A conflicting
+            // transaction may reject; the HTTP boundary maps that to 409.
+            async Task<TenantPlanCheckoutService.OrderResult?> Race(string key)
+            {
+                var scope = new TenantContext();
+                scope.InitializeTenant(secondReceipt.OwnerUserId, secondReceipt.TenantId,
+                    [secondReceipt.TenantId], [secondReceipt.TenantId], secondReceipt.TenantId);
+                var trusted = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+                var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                    .AddInterceptors(new TenantSaveChangesInterceptor(scope, trusted));
+                await using var db = new IdentityDbContext(scoped.Options, scope);
+                try
+                {
+                    return await new TenantPlanCheckoutService(db, fixture)
+                        .CreatePendingAsync(secondReceipt.TenantId,
+                            orderRequest with { IdempotencyKey = key }, now, default);
+                }
+                catch (DbUpdateException) { return null; }
+                catch (Npgsql.PostgresException e) when (e.SqlState is "40001" or "40P01") { return null; }
+                catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is 1205 or 3960) { return null; }
+            }
+            var races = await Task.WhenAll(Race("signup-checkout-race-00001"),
+                Race("signup-checkout-race-00002"));
+            Assert.Contains(races, result => result?.Ok == true);
+            var persisted = await setup.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().Where(x => x.TenantId == secondReceipt.TenantId).ToArrayAsync();
+            var single = Assert.Single(persisted);
+            Assert.Equal("Pending", single.Status);
+            Assert.All(races.Where(result => result?.Ok == true),
+                result => Assert.Equal(single.Id, result!.Order!.Id));
+            Assert.False(await setup.TenantSubscriptions.IgnoreQueryFilters()
+                .AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
+            Assert.False(await setup.TenantModules.IgnoreQueryFilters()
+                .AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
         }
         finally
         {
