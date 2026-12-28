@@ -41,6 +41,9 @@ public static class TenantWorkspace
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders/{{orderId:guid}}/redeem-payment-code", RedeemMyPlanOrderPaymentCode)
             .RequireAuthorization().RequireRateLimiting("tenant-plan-order")
             .WithTags("Tenant Workspace");
+        app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/orders/{{orderId:guid}}/cancel", CancelMyPlanOrder)
+            .RequireAuthorization().RequireRateLimiting("tenant-plan-order")
+            .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/me", GetSubscriptionShadow)
             .RequireAuthorization()
             .WithTags("Tenant Workspace");
@@ -245,6 +248,23 @@ public static class TenantWorkspace
         if (result.Code == "payment_code_forbidden") return DeniedAfterAuthentication();
         return result.Ok ? Results.Ok(result) : Results.Conflict(result);
     }
+
+    public static async Task<IResult> CancelMyPlanOrder(
+        ITenantContext current, IdentityDbContext db, HttpContext http, Guid orderId, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!await CanCancelOrderAsync(current, db, ct)) return DeniedAfterAuthentication();
+        var result = await new TenantPlanCheckoutService(db)
+            .CancelPendingAsync(current, orderId, DateTime.UtcNow, ct);
+        if (result.Code == "order_cancel_forbidden") return DeniedAfterAuthentication();
+        return result.Ok ? Results.Ok(result) : Results.Conflict(result);
+    }
+
+    internal static async Task<bool> CanCancelOrderAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct) =>
+        await CanReadOrdersAsync(current, db, ct) &&
+        await TenantWorkspacePermissionEvaluator.CanManageRegisteredOwnerActionAsync(
+            current, db, TenantWorkspacePermissionCatalog.SubscriptionCancel,
+            "tenant.workspace.subscription.cancel", ct, TenantWorkspacePermissionCatalog.SubscriptionRead);
 
     internal static async Task<bool> CanReadOrdersAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)
     {
@@ -780,6 +800,8 @@ public static class TenantWorkspace
                 allowed = allowed && await CanReadOrdersAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.SubscriptionOrder)
                 allowed = allowed && await CanCreateOrderAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.SubscriptionCancel)
+                allowed = allowed && await CanCancelOrderAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }

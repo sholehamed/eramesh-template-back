@@ -267,6 +267,8 @@ public sealed partial class ProviderContractTests
                     memberScope, memberDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.GetMyPlanOrders(
                     memberScope, memberDb, new DefaultHttpContext(), default)));
+                Assert.Equal(403, Status(await TenantWorkspace.CancelMyPlanOrder(
+                    memberScope, memberDb, new DefaultHttpContext(), orderId, default)));
             }
 
             // Two different keys for the same fresh tenant: serializable
@@ -677,6 +679,71 @@ public sealed partial class ProviderContractTests
             await VerifyRenewal(paymentWinner, paidWithCode.SubscriptionId, renewed);
             await VerifyRenewal(receipt, plain.SubscriptionId, manualRenewed);
             await VerifyRenewal(winnerTenant, winner.SubscriptionId, freeRenewed);
+
+            // Cancel/replay only the exact pending order in the local home Tenant.
+            // No payment, coupon or subscription is created or consumed.
+            async Task<TenantPlanCheckoutService.OrderResult> Cancel(PublicSignup.SignupReceipt customer,
+                Guid id, DateTime at)
+            {
+                var current = new TenantContext();
+                current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
+                    [customer.TenantId], [customer.TenantId], customer.TenantId);
+                var writes = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+                var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                    .AddInterceptors(new TenantSaveChangesInterceptor(current, writes));
+                await using var db = new IdentityDbContext(scoped.Options, current);
+                return await new TenantPlanCheckoutService(db, fixture).CancelPendingAsync(current, id, at, default);
+            }
+            Assert.Equal("order_not_found", (await Cancel(paymentWinner, loserOrder, renewalAt)).Code);
+            Assert.Equal("order_not_cancellable", (await Cancel(paymentWinner, renewed.Order!.Id, renewalAt)).Code);
+            var unused = await IssuePayment(12000m, at: renewalAt);
+            Assert.True(unused.Ok, unused.Code);
+            var cancelled = await Cancel(paymentLoser, loserOrder, renewalAt);
+            Assert.True(cancelled.Ok, cancelled.Code);
+            Assert.Equal("Cancelled", cancelled.Order!.Status);
+            Assert.Null(cancelled.Order.SettledAtUtc);
+            Assert.Null(cancelled.Order.SettlementKind);
+            Assert.Equal("already_cancelled", (await Cancel(paymentLoser, loserOrder, renewalAt)).Code);
+            Assert.Equal("order_not_payable", (await Pay(paymentLoser, loserOrder, unused.SecretCode, at: renewalAt)).Code);
+            Assert.Equal("order_not_payable", (await Settle(loserOrder,
+                proof with { ReceiptReference = "synthetic-cancelled-order" }, renewalAt)).Code);
+            Assert.Null((await setup.CatalogPaymentCodes.AsNoTracking()
+                .SingleAsync(x => x.Id == unused.PaymentCode!.Id)).RedeemedOrderId);
+            Assert.False(await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .AnyAsync(x => x.TenantId == paymentLoser.TenantId));
+            var newAfterCancel = await Redeem(paymentLoser,
+                renewalRequest with { IdempotencyKey = "signup-after-cancel-0001" }, renewalAt);
+            Assert.True(newAfterCancel.Ok, newAfterCancel.Code);
+            Assert.NotEqual(loserOrder, newAfterCancel.Order!.Id);
+            Assert.Equal("Pending", newAfterCancel.Order.Status);
+
+            // Cancellation versus payment of the same order: exactly one
+            // terminal state; a losing settlement cannot consume prepaid value.
+            var raceCode = await IssuePayment(12000m, at: renewalAt);
+            Assert.True(raceCode.Ok, raceCode.Code);
+            var cancelRace = await Task.WhenAll(Cancel(secondReceipt, single.Id, renewalAt),
+                Pay(secondReceipt, single.Id, raceCode.SecretCode, at: renewalAt));
+            Assert.Single(cancelRace.Where(x => x.Ok));
+            var terminal = await setup.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().SingleAsync(x => x.Id == single.Id);
+            var raceLedger = await setup.CatalogPaymentCodes.AsNoTracking()
+                .SingleAsync(x => x.Id == raceCode.PaymentCode!.Id);
+            Assert.Contains(terminal.Status, new[] { "Cancelled", "Settled" });
+            Assert.Equal(terminal.Status == "Settled" ? single.Id : (Guid?)null, raceLedger.RedeemedOrderId);
+            Assert.Equal(terminal.Status == "Settled", await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .AnyAsync(x => x.SourceOrderId == single.Id));
+
+            // A live explicit deny defeats the Owner fallback for cancellation.
+            var cancelPermission = await setup.Permissions.AsNoTracking().SingleAsync(
+                x => x.Code == TenantWorkspacePermissionCatalog.SubscriptionCancel);
+            setup.UserPermissions.Add(new UserPermission
+            {
+                TenantId = paymentLoser.TenantId, UserId = paymentLoser.OwnerUserId,
+                PermissionId = cancelPermission.Id, IsGranted = false
+            });
+            await setup.SaveChangesAsync();
+            Assert.Equal("order_cancel_forbidden",
+                (await Cancel(paymentLoser, newAfterCancel.Order.Id, renewalAt)).Code);
 
             setup.UserPermissions.Add(new UserPermission
             {
