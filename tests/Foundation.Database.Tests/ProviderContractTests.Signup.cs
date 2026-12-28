@@ -533,6 +533,39 @@ public sealed partial class ProviderContractTests
             Assert.Single(await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
                 .AsNoTracking().Where(x => x.TenantId == fifth.TenantId || x.TenantId == sixth.TenantId).ToArrayAsync());
 
+            async Task<TenantCommercialEntitlementSnapshot> ReadLicense(PublicSignup.SignupReceipt customer,
+                DateTime atUtc)
+            {
+                var current = new TenantContext();
+                current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
+                    [customer.TenantId], [customer.TenantId], customer.TenantId);
+                await using var licenseDb = new IdentityDbContext(options.Options, current);
+                return await new TenantCommercialEntitlementReader(licenseDb, current)
+                    .ReadCurrentAsync(atUtc, fixture, []);
+            }
+            var license = await ReadLicense(paymentWinner, now.AddMinutes(1));
+            Assert.True(license.HasCommercialEntitlement, license.Reason);
+            Assert.Equal("Active", license.Status);
+            Assert.Equal(paidWithCode.SubscriptionId, license.SubscriptionId);
+            Assert.False((await ReadLicense(paymentLoser, now.AddMinutes(1))).HasCommercialEntitlement);
+            // Code validity is checked at the historical settlement instant,
+            // not after its own (shorter) validity window has elapsed.
+            Assert.True((await ReadLicense(paymentWinner, now.AddDays(2))).HasCommercialEntitlement);
+            var expiredLicense = await ReadLicense(paymentWinner, now.AddMonths(1));
+            Assert.False(expiredLicense.HasCommercialEntitlement);
+            Assert.Equal("outside_subscription_period", expiredLicense.Reason);
+
+            // Simulate inconsistent persisted evidence (not a supported API).
+            // Both providers must fail closed even when the order says Settled.
+            Assert.Equal(1, await setup.CatalogPaymentCodes.Where(x => x.Id == consumed.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(code => code.Amount, 12001m)));
+            var wrongEvidence = await ReadLicense(paymentWinner, now.AddMinutes(1));
+            Assert.False(wrongEvidence.HasCommercialEntitlement);
+            Assert.Equal("missing_verified_payment_code_redemption", wrongEvidence.Reason);
+            Assert.Equal(1, await setup.CatalogPaymentCodes.Where(x => x.Id == consumed.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(code => code.Amount, 12000m)));
+            Assert.True((await ReadLicense(paymentWinner, now.AddMinutes(1))).HasCommercialEntitlement);
+
             // A partial discount reduces the server-priced order; prepaid value
             // settles the remainder without being recorded as another discount.
             var combinedCoupon = await coupons.IssueAsync(definition with { Title = "Combined", Value = 50m }, default);
@@ -547,6 +580,9 @@ public sealed partial class ProviderContractTests
             Assert.Equal(6000m, combined.Order.DiscountAmount);
             Assert.Equal(6000m, combined.Order.NetAmount);
             Assert.Equal(1, (await coupons.ListAsync(default)).Single(x => x.Id == combinedCoupon.Coupon!.Id).SettledUses);
+            var combinedLicense = await ReadLicense(seventh, now.AddMinutes(1));
+            Assert.True(combinedLicense.HasCommercialEntitlement, combinedLicense.Reason);
+            Assert.Equal(combined.SubscriptionId, combinedLicense.SubscriptionId);
             Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
                 x.TenantId == fifth.TenantId || x.TenantId == sixth.TenantId || x.TenantId == seventh.TenantId));
             await using (var adminDb = new IdentityDbContext(systemOptions.Options, systemActor))
