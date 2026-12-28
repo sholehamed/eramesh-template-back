@@ -77,11 +77,30 @@ public sealed class TenantCommercialEntitlementReader(
             current.ActivatedAtUtc < settled ||
             string.IsNullOrWhiteSpace(order.SettlementReference) ||
             (order.NetAmount == 0 && order.SettlementKind != "ZeroTotalCoupon") ||
-            (order.NetAmount > 0 && order.SettlementKind is not ("GatewayVerified" or "ExternalManual")) ||
+            (order.NetAmount > 0 && order.SettlementKind is not ("GatewayVerified" or "ExternalManual" or "PaymentCode")) ||
             order.GrossAmount < order.DiscountAmount ||
             order.NetAmount != order.GrossAmount - order.DiscountAmount)
             return Unlicensed("Invalid", "no_verified_settled_order",
                 current.Id, current.PlanVersionId, current.StartsAtUtc, current.EndsAtUtc);
+
+        // A prepaid code settlement must retain exact, independently verifiable
+        // consumption evidence. A settlement label or arbitrary reference alone
+        // is not a license. Ignore present expiry/disable status: validity is
+        // evaluated at the recorded settlement instant, never at read time.
+        if (order.SettlementKind == "PaymentCode")
+        {
+            const string prefix = "payment-code:";
+            var reference = order.SettlementReference!;
+            if (!reference.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(reference[prefix.Length..], "N", out var codeId) ||
+                reference != prefix + codeId.ToString("N") ||
+                !await db.CatalogPaymentCodes.AsNoTracking().AnyAsync(x =>
+                    x.Id == codeId && x.RedeemedOrderId == order.Id &&
+                    x.RedeemedAtUtc == settled && x.Amount == order.NetAmount &&
+                    x.Currency == order.Currency && x.StartsAtUtc <= settled && x.EndsAtUtc > settled, ct))
+                return Unlicensed("Invalid", "missing_verified_payment_code_redemption",
+                    current.Id, current.PlanVersionId, current.StartsAtUtc, current.EndsAtUtc);
+        }
 
         // Discount amount and settlement kind alone are not proof of a
         // redeemed coupon. Require the exact settled redemption/tenant/order
