@@ -1,0 +1,87 @@
+using System.Data;
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
+using Modules.System.Identity.Application.Abstractions;
+using Modules.System.Identity.Domain.Entities;
+using Modules.System.Identity.Infrastructure.Persistence;
+using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+
+namespace Modules.System.Identity.Web.Util;
+
+/// <summary>Intrinsic self-service, not a delegable Tenant administration permission.</summary>
+public static class TenantSelfProfileWriter
+{
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record UpdateRequest(string? FirstName, string? LastName, string? ExpectedVersion);
+    public sealed record Profile(Guid Id, Guid TenantId, string UserName, string? Email,
+        string? FirstName, string? LastName, string Version, bool CanEdit);
+
+    private static bool HasScope(ITenantContext current, bool write) =>
+        !current.IsSystemContext && current.UserId is Guid actor && actor != Guid.Empty &&
+        current.ActiveTenantId is Guid tenant && tenant != Guid.Empty &&
+        current.HomeTenantId == tenant && current.ReadableTenantIds.Contains(tenant) &&
+        (!write || current.WritableTenantIds.Contains(tenant));
+
+    private static IQueryable<User> Eligible(ITenantContext current, IdentityDbContext db)
+    {
+        var actor = current.UserId!.Value;
+        var tenant = current.ActiveTenantId!.Value;
+        var now = DateTime.UtcNow;
+        return db.Users.Where(u => u.Id == actor && u.TenantId == tenant &&
+            u.UserType == UserType.Tenant && u.IsActive && !u.IsLockedOut &&
+            (u.LockoutEndUtc == null || u.LockoutEndUtc <= now) &&
+            db.Tenants.Any(t => t.Id == tenant && t.IsActive));
+    }
+
+    private static Profile View(User user, bool canEdit) =>
+        new(user.Id, user.TenantId!.Value, user.UserName, user.Email,
+            user.FirstName, user.LastName,
+            user.RowVersion is { Length: 8 } ? Convert.ToBase64String(user.RowVersion) : "",
+            canEdit && user.RowVersion is { Length: 8 });
+
+    public static async Task<Profile?> ReadAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)
+    {
+        if (!HasScope(current, false)) return null;
+        var user = await Eligible(current, db).AsNoTracking().SingleOrDefaultAsync(ct);
+        return user is null ? null : View(user, HasScope(current, true) && TenantSecuritySql.Supports(db));
+    }
+
+    public static async Task<Profile?> UpdateAsync(ITenantContext current, IdentityDbContext db,
+        UpdateRequest? request, CancellationToken ct)
+    {
+        if (!HasScope(current, true) || !TenantSecuritySql.Supports(db)) return null;
+        var first = request?.FirstName?.Trim() ?? "";
+        var last = request?.LastName?.Trim() ?? "";
+        if (first.Length is < 1 or > 80 || last.Length is < 1 or > 80 ||
+            first.Any(char.IsControl) || last.Any(char.IsControl))
+            throw new TenantMemberProfileValidationException("First and last name must have 1-80 characters.");
+        byte[] version;
+        try { version = Convert.FromBase64String(request?.ExpectedVersion ?? ""); }
+        catch (FormatException) { throw new TenantMemberProfileValidationException("Invalid profile version."); }
+        if (version.Length != 8) throw new TenantMemberProfileValidationException("Invalid profile version.");
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            if (!HasScope(current, true)) return (Profile?)null;
+            var eligible = Eligible(current, db);
+            var user = await eligible.SingleOrDefaultAsync(ct);
+            if (user is null) return null;
+            await db.Entry(user).ReloadAsync(ct);
+            if (db.Entry(user).State == EntityState.Detached || !await eligible.AnyAsync(ct))
+                return null;
+            if (user.RowVersion is null || !user.RowVersion.SequenceEqual(version))
+                throw new TenantMemberProfileConflictException();
+            if (user.FirstName != first || user.LastName != last)
+            {
+                user.FirstName = first;
+                user.LastName = last;
+                await db.SaveChangesAsync(ct);
+                await TenantMemberLifecycleSql.AuditAsync(db, user.TenantId!.Value, user.Id, user.Id, "update", ct);
+            }
+            await tx.CommitAsync(ct);
+            return View(user, true);
+        });
+    }
+}

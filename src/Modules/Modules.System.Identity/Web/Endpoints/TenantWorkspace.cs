@@ -51,6 +51,10 @@ public static class TenantWorkspace
             .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/usage", GetCurrentSubscriptionUsage)
             .RequireAuthorization().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me", GetMyProfile)
+            .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me", UpdateMyProfile)
+            .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", GetBusinessProfile)
             .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", UpdateBusinessProfile)
@@ -978,6 +982,36 @@ public static class TenantWorkspace
         { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
         catch (SqlException e) when (e.Number is 1205 or 3960)
         { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+    }
+
+    public static async Task<IResult> GetMyProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var profile = await TenantSelfProfileWriter.ReadAsync(current, db, ct);
+        return profile is null ? DeniedAfterAuthentication() : Results.Ok(profile);
+    }
+
+    public static async Task<IResult> UpdateMyProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, TenantSelfProfileWriter.UpdateRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var profile = await TenantSelfProfileWriter.UpdateAsync(current, db, request, ct);
+            return profile is null ? DeniedAfterAuthentication() : Results.Ok(profile);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (TenantMemberProfileValidationException e)
+        { return Results.Problem(statusCode: 400, title: "Invalid personal profile", detail: e.Message); }
+        catch (TenantMemberProfileConflictException)
+        { return Results.Problem(statusCode: 409, title: "Profile changed; reload before saving"); }
+        catch (DbUpdateException)
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
     }
 
     public static async Task<IResult> GetMemberProfile(ITenantContext current, IdentityDbContext db,
