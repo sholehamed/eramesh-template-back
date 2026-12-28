@@ -33,7 +33,7 @@ public sealed class SystemPlanCatalogAdminService(
 
     public sealed record DraftDetails(
         Guid Id, Guid PlanId, int VersionNumber, string PlanCode,
-        Guid? ParentPlanVersionId, DraftInput Content);
+        Guid? ParentPlanVersionId, DraftInput Content, string Fingerprint = "");
 
     public sealed record CommercialModule(string Code, string Title);
     public sealed record NewPlan(string Code, string Name, string? Description,
@@ -46,7 +46,7 @@ public sealed class SystemPlanCatalogAdminService(
     public sealed record DraftInput(string DisplayTitle, string? DisplaySubtitle,
         string? BadgeText, bool IsRecommended, int DisplayOrder,
         string[]? ModuleCodes, PriceInput[]? Prices,
-        CapabilityInput[]? Capabilities, DisplayInput[]? DisplayItems);
+        CapabilityInput[]? Capabilities, DisplayInput[]? DisplayItems, string? ExpectedFingerprint = null);
     public sealed record DraftPreview(
         Guid VersionId, int VersionNumber, string Fingerprint,
         bool CanPublish, IReadOnlyList<string> Issues,
@@ -78,6 +78,21 @@ public sealed class SystemPlanCatalogAdminService(
     }
 
     public async Task<DraftDetails?> ReadDraftAsync(Guid versionId, CancellationToken ct)
+    {
+        // Content and its CAS token must be read from one serializable snapshot.
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var draft = await ReadDraftContentAsync(versionId, ct);
+            if (draft is null) return null;
+            var preview = await PreviewAsync(versionId, ct);
+            await tx.CommitAsync(ct);
+            return draft with { Fingerprint = preview.Fingerprint };
+        });
+    }
+
+    private async Task<DraftDetails?> ReadDraftContentAsync(Guid versionId, CancellationToken ct)
     {
         var version = await db.CatalogPlanVersions.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == versionId && x.Status == "Draft", ct);
@@ -284,6 +299,12 @@ public sealed class SystemPlanCatalogAdminService(
                 .SingleOrDefaultAsync(x => x.Id == versionId, ct);
             if (version is null) return new OperationResult(false, "version_not_found");
             if (version.Status != "Draft") return new OperationResult(false, "published_immutable");
+            if (input.ExpectedFingerprint is not null)
+            {
+                var current = await PreviewAsync(versionId, ct);
+                if (!string.Equals(current.Fingerprint, input.ExpectedFingerprint, StringComparison.Ordinal))
+                    return new OperationResult(false, "stale_draft", versionId, current);
+            }
 
             var sources = resources.Where(x =>
                 x.ProductClass == ModuleProductClass.Commercial).ToArray();
@@ -352,9 +373,9 @@ public sealed class SystemPlanCatalogAdminService(
             db.CatalogPlanVersionCapabilityValues.RemoveRange(
                 await db.CatalogPlanVersionCapabilityValues.Where(x => x.PlanVersionId == versionId)
                     .ToArrayAsync(ct));
-            db.CatalogPlanPriceOffers.RemoveRange(
-                await db.CatalogPlanPriceOffers.Where(x => x.PlanVersionId == versionId)
-                    .ToArrayAsync(ct));
+            var existingPrices = await db.CatalogPlanPriceOffers.Where(x => x.PlanVersionId == versionId)
+                .ToArrayAsync(ct);
+            db.CatalogPlanPriceOffers.RemoveRange(existingPrices);
             db.CatalogPlanDisplayItems.RemoveRange(
                 await db.CatalogPlanDisplayItems.Where(x => x.PlanVersionId == versionId)
                     .ToArrayAsync(ct));
@@ -367,10 +388,17 @@ public sealed class SystemPlanCatalogAdminService(
             version.DisplayOrder = input.DisplayOrder;
             db.CatalogPlanVersionModules.AddRange(moduleRows.Select(x =>
                 new CatalogPlanVersionModule { PlanVersionId = versionId, ModuleId = x.Id }));
-            db.CatalogPlanPriceOffers.AddRange(input.Prices!.Select(x => new CatalogPlanPriceOffer
+            db.CatalogPlanPriceOffers.AddRange(input.Prices!.Select(x =>
             {
-                PlanVersionId = versionId, BillingCycle = x.BillingCycle,
-                Currency = x.Currency, Amount = x.Amount, IsActive = true
+                // Amount editing must not silently activate or unschedule an existing offer.
+                var prior = existingPrices.SingleOrDefault(p =>
+                    p.BillingCycle == x.BillingCycle && p.Currency == x.Currency);
+                return new CatalogPlanPriceOffer
+                {
+                    PlanVersionId = versionId, BillingCycle = x.BillingCycle,
+                    Currency = x.Currency, Amount = x.Amount, IsActive = prior?.IsActive ?? true,
+                    SaleStartsAtUtc = prior?.SaleStartsAtUtc, SaleEndsAtUtc = prior?.SaleEndsAtUtc
+                };
             }));
             db.CatalogPlanVersionCapabilityValues.AddRange(input.Capabilities.Select(x =>
                 new CatalogPlanVersionCapabilityValue

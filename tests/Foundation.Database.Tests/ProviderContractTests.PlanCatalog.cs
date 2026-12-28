@@ -78,7 +78,7 @@ public sealed partial class ProviderContractTests
             var createInput = new SystemPlanCatalogAdminService.NewPlan(
                 "new-plan", "New plan", null, null, "New plan", null);
             var draftInput = new SystemPlanCatalogAdminService.DraftInput(
-                "Updated", null, null, false, 0, [], [], [], []);
+                "Updated", null, null, false, 0, [], [], [], [], draft.Fingerprint);
             var createPermission = new Permission(Guid.NewGuid(), "PLAN-CATALOG.CREATE", resource.Id, "Create", null);
             var updatePermission = new Permission(Guid.NewGuid(), "PLAN-CATALOG.UPDATE", resource.Id, "Update", null);
             var publishPermission = new Permission(Guid.NewGuid(), "PLAN-CATALOG.PUBLISH", resource.Id, "Publish", null);
@@ -100,6 +100,13 @@ public sealed partial class ProviderContractTests
             Assert.Equal(201, Assert.IsAssignableFrom<IStatusCodeHttpResult>(writes[0]).StatusCode);
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(writes[1]).StatusCode); // existing draft
             Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(writes[2]).StatusCode);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await PlanCatalog.SaveDraft(actor, db, new DefaultHttpContext(), version.Id,
+                    draftInput with { ExpectedFingerprint = null }, default)).StatusCode);
+            var staleWrite = await PlanCatalog.SaveDraft(actor, db, new DefaultHttpContext(), version.Id,
+                draftInput with { DisplayTitle = "Stale overwrite" }, default);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(staleWrite).StatusCode);
+            Assert.Equal("Updated", (await db.CatalogPlanVersions.AsNoTracking().SingleAsync(x => x.Id == version.Id)).DisplayTitle);
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(writes[3]).StatusCode); // missing commercial module
             db.UserPermissions.AddRange(
                 new UserPermission { TenantId = master.Id, UserId = user.Id, PermissionId = createPermission.Id, IsGranted = false },

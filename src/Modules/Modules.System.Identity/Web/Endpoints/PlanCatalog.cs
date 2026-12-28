@@ -249,6 +249,9 @@ public sealed class PlanCatalog : EndpointGroupBase
     {
         http.Response.Headers.CacheControl = "no-store";
         if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.UPDATE", ct)) return Results.Forbid();
+        if (input?.ExpectedFingerprint is not { Length: 64 } ||
+            input.ExpectedFingerprint.Any(c => !Uri.IsHexDigit(c)))
+            return Results.BadRequest(new { code = "draft_fingerprint_required" });
         try
         {
             var result = await new SystemPlanCatalogAdminService(db)
