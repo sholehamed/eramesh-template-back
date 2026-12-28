@@ -125,6 +125,12 @@ public static class FeatureRegistryDefinitions
     [
         new("system.plan-catalog", "system.plan-catalog.action.new-revision", "ایجاد نسخه جدید پلن",
             null, UiResourceType.ACTION, "PLAN-CATALOG.CREATE", true),
+        new("system.plan-catalog", "system.plan-catalog.action.manage-coupons", "مدیریت کد تخفیف",
+            null, UiResourceType.ACTION, "PLAN-CATALOG.COUPONS", true),
+        new("system.plan-catalog", "system.plan-catalog.action.manage-payment-codes", "مدیریت کد پرداخت",
+            null, UiResourceType.ACTION, "PLAN-CATALOG.SETTLE", true),
+        new("system.plan-catalog", "system.plan-catalog.action.attest-external", "تأیید پرداخت خارج از سامانه",
+            null, UiResourceType.ACTION, "PLAN-CATALOG.SETTLE", true),
         new("system.plan-catalog", "system.plan-catalog.action.publish", "انتشار پلن",
             null, UiResourceType.ACTION, "PLAN-CATALOG.PUBLISH", true),
         new("system.plan-catalog", "system.plan-catalog.edit", "ویرایش پیش‌نویس پلن",
