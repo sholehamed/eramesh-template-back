@@ -1,4 +1,5 @@
 using System.Data;
+using Application.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
@@ -32,6 +33,12 @@ public sealed class TenantPlanCheckoutService(
         decimal GrossAmount, decimal DiscountAmount, decimal NetAmount,
         DateTime QuotedAtUtc, DateTime? SettledAtUtc,
         string? SettlementKind, string? SettlementReference);
+    // History is a read projection: no receipt reference, coupon/prepaid code
+    // or other settlement credential is exposed by this contract.
+    public sealed record OrderHistoryView(Guid Id, Guid TenantId, Guid PlanVersionId,
+        string PlanTitle, string Status, string BillingCycle, string Currency,
+        decimal GrossAmount, decimal DiscountAmount, decimal NetAmount,
+        DateTime QuotedAtUtc, DateTime? SettledAtUtc, string? SettlementKind);
     public sealed record OrderResult(bool Ok, string Code, OrderView? Order = null,
         Guid? SubscriptionId = null);
     public sealed record ManualAttestation(string ReceiptReference, bool PaymentVerified)
@@ -304,8 +311,35 @@ public sealed class TenantPlanCheckoutService(
     {
         var rows = await db.TenantPlanOrders.AsNoTracking()
             .Where(x => x.TenantId == tenantId)
-            .OrderByDescending(x => x.QuotedAtUtc).Take(50).ToArrayAsync(ct);
+            .OrderByDescending(x => x.Status == "Pending")
+            .ThenByDescending(x => x.QuotedAtUtc).ThenByDescending(x => x.Id).Take(50).ToArrayAsync(ct);
         return rows.Select(View).ToArray();
+    }
+
+    public static bool ValidHistoryPage(int pageNumber, int pageSize) =>
+        pageSize is >= 1 and <= 50 && pageNumber >= 1 && pageNumber <= int.MaxValue / pageSize;
+
+    public async Task<PagedList<OrderHistoryView>> ListHistoryAsync(Guid tenantId,
+        int pageNumber, int pageSize, CancellationToken ct)
+    {
+        if (tenantId == Guid.Empty || !ValidHistoryPage(pageNumber, pageSize))
+            throw new ArgumentOutOfRangeException(nameof(pageNumber));
+
+        // Explicit Tenant predicate plus the ordinary scoped filter; no
+        // cross-tenant read override. Count and page are read-only and may
+        // reflect concurrent new orders; a subsequent refresh reconciles.
+        var orders = db.TenantPlanOrders.AsNoTracking().Where(x => x.TenantId == tenantId);
+        var count = await orders.CountAsync(ct);
+        var page = await (from order in orders
+                          join version in db.CatalogPlanVersions.AsNoTracking()
+                            on order.PlanVersionId equals version.Id
+                          orderby order.QuotedAtUtc descending, order.Id descending
+                          select new OrderHistoryView(order.Id, order.TenantId, order.PlanVersionId,
+                              version.DisplayTitle, order.Status, order.BillingCycle, order.Currency,
+                              order.GrossAmount, order.DiscountAmount, order.NetAmount,
+                              order.QuotedAtUtc, order.SettledAtUtc, order.SettlementKind))
+            .Skip((pageNumber - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
+        return new PagedList<OrderHistoryView>(page, count, pageNumber, pageSize);
     }
 
     public async Task<IReadOnlyList<OrderView>> ListForSystemAsync(
