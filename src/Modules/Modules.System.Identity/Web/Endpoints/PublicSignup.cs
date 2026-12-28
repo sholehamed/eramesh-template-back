@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
@@ -32,7 +33,7 @@ public static partial class PublicSignup
     private static async Task<IResult> SlugAvailable(string slug, IdentityDbContext db, CancellationToken ct)
     {
         slug = (slug ?? "").Trim().ToLowerInvariant();
-        if (!ValidSlug().IsMatch(slug) || ReservedSlugs.Contains(slug))
+        if (slug.Length is < 3 or > 40 || !ValidSlug().IsMatch(slug) || ReservedSlugs.Contains(slug))
             return Results.Ok(new { available = false });
         return Results.Ok(new { available = !await db.Tenants.AnyAsync(x => x.Slug == slug, ct) });
     }
@@ -56,22 +57,17 @@ public static partial class PublicSignup
         var errors = Validate(input);
         if (errors.Count != 0) return Results.ValidationProblem(errors);
 
-        // Legacy registrations still record *intent only* (no subscription).
-        // New plan codes must represent a currently advertised published offer;
-        // never silently remap an unknown card to one of the legacy four.
-        if (!IsLegacyPlan(input.PlanKey))
-        {
-            var cards = await PublicPlans.ReadCardsAsync(
-                db, ModuleResourceContracts.Current(), [],
-                DateTime.UtcNow,
-                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
-            if (!cards.Any(x => x.Code == input.PlanKey &&
-                    x.Prices.Any(p => p.BillingCycle == input.BillingCycle)))
-                return Results.ValidationProblem(new Dictionary<string, string[]>
-                {
-                    ["planKey"] = ["پلن یا دوره پرداخت انتخابی در کاتالوگ منتشرشده موجود نیست."]
-                });
-        }
+        // Signup is intent only, but the selected plan must be currently published
+        // and have the requested IRR offer. Old product codes have no exemption.
+        var cards = await PublicPlans.ReadCardsAsync(
+            db, ModuleResourceContracts.Current(), [],
+            DateTime.UtcNow,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
+        if (!IsAdvertisedOffer(cards, input.PlanKey, input.BillingCycle))
+            return Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["planKey"] = ["پلن یا دوره پرداخت انتخابی در کاتالوگ منتشرشده موجود نیست."]
+            });
 
         if (!captcha.Validate(input.CaptchaToken!, input.CaptchaCode))
             return Results.ValidationProblem(new Dictionary<string, string[]> {
@@ -189,8 +185,8 @@ public static partial class PublicSignup
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }
-        catch (DbUpdateException ex) when (ex.InnerException is SqlException sql &&
-                                             (sql.Number == 2601 || sql.Number == 2627))
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 } ||
+                                             ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             await transaction.RollbackAsync(ct);
             return Results.Conflict(new { code = "signup_conflict", message = "آدرس فضای کاری تکراری است. آدرس دیگری انتخاب کنید." });
@@ -210,8 +206,10 @@ public static partial class PublicSignup
     private static string? NullIfBlank(string? input) =>
         string.IsNullOrWhiteSpace(input) ? null : input.Trim();
 
-    private static bool IsLegacyPlan(string? code) =>
-        code is "solo" or "solo-pro" or "salon" or "salon-pro" or "unselected";
+    public static bool IsAdvertisedOffer(IReadOnlyList<PublicPlans.PublicPlanCard> cards,
+        string? code, string? cycle) =>
+        cards.Any(x => x.Code == code && x.Prices.Any(p =>
+            p.BillingCycle == cycle && p.Currency == "IRR"));
 
     private static Dictionary<string, string[]> Validate(SignupRequest r)
     {
