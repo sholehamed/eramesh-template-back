@@ -44,9 +44,15 @@ public sealed class FeatureRegistrySyncTests
             tower.PermissionCodes);
         var contract = FeatureRegistryDefinitions.ExportManifest();
         Assert.Equal(2, contract.SchemaVersion);
-        Assert.Equal(79, contract.UiElements.Count);
+        Assert.Equal(82, contract.UiElements.Count);
         Assert.Equal(40, contract.UiElements.Count(x => x.Type == "PAGE"));
-        Assert.Equal(39, contract.UiElements.Count(x => x.Type == "ACTION"));
+        Assert.Equal(42, contract.UiElements.Count(x => x.Type == "ACTION"));
+        Assert.Contains(contract.UiElements, x => x.Key == "system.plan-catalog.action.manage-coupons" &&
+            x.PermissionCode == "PLAN-CATALOG.COUPONS" && x.Type == "ACTION" && x.Route is null);
+        Assert.Contains(contract.UiElements, x => x.Key == "system.plan-catalog.action.manage-payment-codes" &&
+            x.PermissionCode == "PLAN-CATALOG.SETTLE" && x.Type == "ACTION" && x.Route is null);
+        Assert.Contains(contract.UiElements, x => x.Key == "system.plan-catalog.action.attest-external" &&
+            x.PermissionCode == "PLAN-CATALOG.SETTLE" && x.Type == "ACTION" && x.Route is null);
         Assert.Equal(contract.UiElements.Count, contract.UiElements.Select(x => x.Key)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.Equal(40, contract.UiElements.Where(x => x.Type == "PAGE")
@@ -114,11 +120,11 @@ public sealed class FeatureRegistrySyncTests
         Assert.True(applied.CanApply);
         Assert.Single(db.Modules);
         Assert.Equal(15, db.Resources.Count());
-        Assert.Equal(94, db.UiResources.Count());
+        Assert.Equal(97, db.UiResources.Count());
         Assert.Equal(15, db.Menus.Count());
         Assert.Equal(2, db.ApiResources.Count());
         Assert.Equal(2, db.PermissionApiResources.Count());
-        Assert.Equal(94, db.PermissionUiResources.Count());
+        Assert.Equal(97, db.PermissionUiResources.Count());
 
         var persisted = await db.Permissions.SingleAsync(x => x.Code == "ROLES.CREATE");
         Assert.NotEqual(manual.Id, persisted.Id);
@@ -245,7 +251,7 @@ public sealed class FeatureRegistrySyncTests
 
         var preview = await service.PreviewAsync();
         Assert.True(preview.CanApply);
-        Assert.Equal(94, preview.Changes.Count(x =>
+        Assert.Equal(97, preview.Changes.Count(x =>
             x.Type == "UiResource" && x.State == "Create"));
         Assert.Equal(15, preview.Changes.Count(x =>
             x.Type == "Menu" && x.State == "Create"));
@@ -253,7 +259,7 @@ public sealed class FeatureRegistrySyncTests
         var applied = await service.ApplyAsync();
         Assert.True(applied.CanApply);
         Assert.Equal(15, await db.Menus.CountAsync());
-        Assert.Equal(94, await db.UiResources.CountAsync());
+        Assert.Equal(97, await db.UiResources.CountAsync());
 
         foreach (var feature in FeatureRegistryDefinitions.Features)
         {
@@ -332,7 +338,7 @@ public sealed class FeatureRegistrySyncTests
         var after = await db.UiResources.SingleAsync(x => x.Id == originalId);
         Assert.False(after.IsActive);
         Assert.Equal("Manually customized title", after.Title);
-        Assert.Equal(94, await db.UiResources.CountAsync());
+        Assert.Equal(97, await db.UiResources.CountAsync());
     }
 
     [Fact]
@@ -356,7 +362,7 @@ public sealed class FeatureRegistrySyncTests
             x.Type == "PermissionUiResource" && x.State == "Conflict" &&
             x.Key.Contains("system.roles.create"));
         Assert.False((await service.ApplyAsync()).CanApply);
-        Assert.Equal(94, await db.UiResources.CountAsync());
+        Assert.Equal(97, await db.UiResources.CountAsync());
     }
 
     [Fact]

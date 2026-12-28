@@ -205,17 +205,20 @@ public sealed class CurrentSystemUiAccessTests
         var snapshot = await service.GetSnapshotAsync(Principal(user));
         Assert.NotNull(snapshot);
         Assert.Equal(2, snapshot.SchemaVersion);
-        Assert.Equal(94, snapshot.Entries.Count);
+        Assert.Equal(97, snapshot.Entries.Count);
         Assert.Equal(55, snapshot.Entries.Count(x => x.Type == "PAGE"));
-        Assert.Equal(39, snapshot.Entries.Count(x => x.Type == "ACTION"));
+        Assert.Equal(42, snapshot.Entries.Count(x => x.Type == "ACTION"));
         Assert.All(snapshot.Entries, x => Assert.False(x.Allowed));
-        Assert.Equal(94, snapshot.Entries.Select(x => x.Key)
+        Assert.Equal(97, snapshot.Entries.Select(x => x.Key)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count());
         // Control Tower adds the 15th System root and must remain denied
         // to an account without the corresponding PAGE permission.
         Assert.Contains(snapshot.Entries, x =>
             x.Key == "system.control-tower" &&
             x.Route == "/system/control-tower" && !x.Allowed);
+        foreach (var key in new[] { "manage-coupons", "manage-payment-codes", "attest-external" })
+            Assert.Contains(snapshot.Entries, x => x.Key == "system.plan-catalog.action." + key &&
+                x.Type == "ACTION" && x.Route is null && !x.Allowed);
         Assert.Contains(snapshot.Entries, x => x.Key == "system.plan-catalog.action.publish" &&
             x.Type == "ACTION" && x.Route is null && !x.Allowed);
         Assert.Contains(snapshot.Entries, x => x.Key == "system.plan-catalog.action.new-revision" &&
