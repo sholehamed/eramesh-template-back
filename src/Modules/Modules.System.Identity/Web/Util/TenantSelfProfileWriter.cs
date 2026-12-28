@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
@@ -13,6 +14,12 @@ public static class TenantSelfProfileWriter
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record UpdateRequest(string? FirstName, string? LastName, string? ExpectedVersion);
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword)
+    {
+        public override string ToString() => "ChangePasswordRequest { [REDACTED] }";
+    }
+    public enum PasswordChangeStatus { Changed, Denied, Invalid }
     public sealed record Profile(Guid Id, Guid TenantId, string UserName, string? Email,
         string? FirstName, string? LastName, string Version, bool CanEdit);
 
@@ -44,6 +51,53 @@ public static class TenantSelfProfileWriter
         if (!HasScope(current, false)) return null;
         var user = await Eligible(current, db).AsNoTracking().SingleOrDefaultAsync(ct);
         return user is null ? null : View(user, HasScope(current, true) && TenantSecuritySql.Supports(db));
+    }
+
+    // The existing session validators check SecurityStamp (or its fingerprint)
+    // for native access/refresh, Identity cookies and protected BFF tickets.
+    // Rotating it in the same commit invalidates all pre-change sessions.
+    public static async Task<PasswordChangeStatus> ChangePasswordAsync(ITenantContext current,
+        IdentityDbContext db, IPasswordHasher<User> hasher, ChangePasswordRequest? request, CancellationToken ct)
+    {
+        if (!HasScope(current, true) || !TenantSecuritySql.Supports(db)) return PasswordChangeStatus.Denied;
+        if (request?.CurrentPassword is not { Length: >= 1 and <= 128 } oldPassword ||
+            request.NewPassword is not { Length: >= 15 and <= 128 } newPassword ||
+            newPassword.Any(char.IsControl) || string.IsNullOrWhiteSpace(newPassword) ||
+            string.Equals(oldPassword, newPassword, StringComparison.Ordinal) ||
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { "password123456789", "123456789012345", "qwerty123456789" }.Contains(newPassword))
+            return PasswordChangeStatus.Invalid;
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            if (!HasScope(current, true)) return PasswordChangeStatus.Denied;
+            var eligible = Eligible(current, db);
+            var user = await eligible.SingleOrDefaultAsync(ct);
+            if (user is null) return PasswordChangeStatus.Denied;
+            await db.Entry(user).ReloadAsync(ct);
+            if (db.Entry(user).State == EntityState.Detached || !await eligible.AnyAsync(ct))
+                return PasswordChangeStatus.Denied;
+            if (string.IsNullOrEmpty(user.UserName) || string.IsNullOrWhiteSpace(user.SecurityStamp) ||
+                newPassword.Contains(user.UserName, StringComparison.OrdinalIgnoreCase) ||
+                hasher.VerifyHashedPassword(user, user.PasswordHash, oldPassword) == PasswordVerificationResult.Failed)
+                return PasswordChangeStatus.Invalid;
+
+            user.PasswordHash = hasher.HashPassword(user, newPassword);
+            user.SecurityStamp = Guid.NewGuid().ToString("N");
+            user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
+            user.AccessFailedCount = 0;
+            var now = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            var tenant = user.TenantId!.Value;
+            await TenantMemberLifecycleSql.RevokeTemporaryCredentialsAsync(db, tenant, user.Id, now, ct);
+            await TenantMemberLifecycleSql.RevokeFirstLoginChallengesAsync(db, tenant, user.Id, now, ct);
+            await TenantMemberLifecycleSql.RevokeOutstandingAsync(db, tenant, user.Id, now, ct);
+            await TenantMemberLifecycleSql.AuditAsync(db, tenant, user.Id, user.Id, "password_changed", ct);
+            await tx.CommitAsync(ct);
+            return PasswordChangeStatus.Changed;
+        });
     }
 
     public static async Task<Profile?> UpdateAsync(ITenantContext current, IdentityDbContext db,

@@ -249,11 +249,15 @@ public sealed partial class ProviderContractTests
                     readOnly, readOnlyDb, new DefaultHttpContext(), orderRequest, default)));
             }
 
+            const string initialMemberPassword = "SyntheticMemberOld123!";
+            const string nextMemberPassword = "SyntheticMemberNew456!";
             var ordinaryMember = new User(receipt.TenantId, "billing-member", null,
                 "Billing", "Member", UserType.Tenant)
             {
-                NormalizedUserName = "BILLING-MEMBER", PasswordHash = "synthetic-only", IsActive = true
+                NormalizedUserName = "BILLING-MEMBER", SecurityStamp = Guid.NewGuid().ToString("N"), IsActive = true
             };
+            ordinaryMember.PasswordHash = hasher.HashPassword(ordinaryMember, initialMemberPassword);
+            var originalMemberStamp = ordinaryMember.SecurityStamp!;
             setup.Users.Add(ordinaryMember);
             await setup.SaveChangesAsync();
             var memberScope = new TenantContext();
@@ -278,7 +282,41 @@ public sealed partial class ProviderContractTests
                     memberScope, memberDb, new DefaultHttpContext(), edit, default)));
                 Assert.Equal(400, Status(await TenantWorkspace.UpdateMyProfile(
                     memberScope, memberDb, new DefaultHttpContext(), edit with { FirstName = "" }, default)));
-                Assert.Equal("synthetic-only", (await memberDb.Users.AsNoTracking().SingleAsync(x => x.Id == ordinaryMember.Id)).PasswordHash);
+                var unchangedMember = await memberDb.Users.AsNoTracking().SingleAsync(x => x.Id == ordinaryMember.Id);
+                Assert.Equal(PasswordVerificationResult.Success,
+                    hasher.VerifyHashedPassword(unchangedMember, unchangedMember.PasswordHash, initialMemberPassword));
+                var principalFactory = new Modules.System.Identity.Application.Services.IdentityPrincipalFactory(memberDb,
+                    new Modules.System.Identity.Infrastructure.DefaultSystemTenantScope());
+                var memberTenant = await memberDb.Tenants.AsNoTracking().SingleAsync(x => x.Id == receipt.TenantId);
+                var issuedPrincipal = await principalFactory.CreateAsync(unchangedMember,
+                    Modules.System.Identity.Application.Abstractions.IdentityLoginContext.Tenant, memberTenant,
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(), default);
+                Modules.System.Identity.Application.Services.IdentityPrincipalDestinations.ApplyAccessSession(issuedPrincipal);
+                var sessionValidator = new Modules.System.Identity.Application.Services.IdentitySessionValidator(memberDb, principalFactory);
+                var refreshValidator = new RefreshGrantValidator(memberDb);
+                Assert.True(await sessionValidator.IsAccessTokenCurrentAsync(issuedPrincipal));
+                Assert.True(await refreshValidator.IsStillAuthorizedAsync(issuedPrincipal));
+                var passwordHttp = new DefaultHttpContext();
+                Assert.Equal(400, Status(await TenantWorkspace.ChangeMyPassword(memberScope, memberDb, hasher, passwordHttp,
+                    new("incorrect-synthetic", nextMemberPassword), default)));
+                Assert.Equal("no-store", passwordHttp.Response.Headers.CacheControl.ToString());
+                Assert.Equal(400, Status(await TenantWorkspace.ChangeMyPassword(memberScope, memberDb, hasher, new DefaultHttpContext(),
+                    new(initialMemberPassword, initialMemberPassword), default)));
+                Assert.Equal(originalMemberStamp, (await memberDb.Users.AsNoTracking().SingleAsync(x => x.Id == ordinaryMember.Id)).SecurityStamp);
+                Assert.Equal(204, Status(await TenantWorkspace.ChangeMyPassword(memberScope, memberDb, hasher, new DefaultHttpContext(),
+                    new(initialMemberPassword, nextMemberPassword), default)));
+                var changedMember = await memberDb.Users.AsNoTracking().SingleAsync(x => x.Id == ordinaryMember.Id);
+                Assert.NotEqual(originalMemberStamp, changedMember.SecurityStamp);
+                Assert.Equal(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(changedMember, changedMember.PasswordHash, initialMemberPassword));
+                Assert.Equal(PasswordVerificationResult.Success, hasher.VerifyHashedPassword(changedMember, changedMember.PasswordHash, nextMemberPassword));
+                Assert.False(await sessionValidator.IsAccessTokenCurrentAsync(issuedPrincipal));
+                Assert.Null(await sessionValidator.ValidateAsync(issuedPrincipal));
+                Assert.False(await refreshValidator.IsStillAuthorizedAsync(issuedPrincipal));
+                Assert.Equal(400, Status(await TenantWorkspace.ChangeMyPassword(memberScope, memberDb, hasher, new DefaultHttpContext(),
+                    new(initialMemberPassword, nextMemberPassword), default)));
+                var memberAudit = await TenantMemberAuditReader.ReadAsync(memberDb, receipt.TenantId, 1, ordinaryMember.Id);
+                Assert.Contains(memberAudit.Items, entry => entry.Action == "password_changed" &&
+                    entry.ActorUserId == ordinaryMember.Id && entry.TargetUserId == ordinaryMember.Id);
                 Assert.Equal(403, Status(await TenantWorkspace.GetSubscriptionShadow(
                     memberScope, memberDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
@@ -298,6 +336,8 @@ public sealed partial class ProviderContractTests
             {
                 Assert.Equal(403, Status(await TenantWorkspace.GetMyProfile(
                     foreignProfileScope, foreignProfileDb, new DefaultHttpContext(), default)));
+                Assert.Equal(403, Status(await TenantWorkspace.ChangeMyPassword(foreignProfileScope, foreignProfileDb, hasher,
+                    new DefaultHttpContext(), new(initialMemberPassword, nextMemberPassword), default)));
             }
             await using var readOnlyProfileDb = new IdentityDbContext(options.Options, readOnly);
             var ownerReadOnlyProfile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
