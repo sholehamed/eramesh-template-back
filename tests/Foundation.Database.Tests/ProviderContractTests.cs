@@ -1167,6 +1167,32 @@ public sealed class ProviderContractTests
             Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), foreignBranch.Id,
                     new("Attack", "City", "Address", null, branchDetail.Version), default)).StatusCode);
+            // Exercise the real provider's search translation, escaped substrings,
+            // tenant filtering and SQL-side page/count contract.
+            for (var i = 0; i < 12; i++)
+                db.Branches.Add(new Branch { TenantId = own.Id, Name = $"Page {i:D2}", City = "تهران",
+                    Address = i == 0 ? "Unit 100%" : "Street", IsMain = i == 11 });
+            await db.SaveChangesAsync();
+            var firstBranchPage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceBranchDto>>>(
+                await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), search: "page")).Value!;
+            Assert.Equal(12, firstBranchPage.TotalCount);
+            Assert.Equal(10, firstBranchPage.Items.Count);
+            Assert.True(firstBranchPage.Items[0].IsMain);
+            var lastBranchPage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceBranchDto>>>(
+                await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), page: 9, search: "تهران")).Value!;
+            Assert.Equal(2, lastBranchPage.Page);
+            Assert.Equal(2, lastBranchPage.Items.Count);
+            Assert.Empty(firstBranchPage.Items.Select(x => x.Id).Intersect(lastBranchPage.Items.Select(x => x.Id)));
+            var literalBranchPage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceBranchDto>>>(
+                await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), search: "%")).Value!;
+            Assert.Equal("Page 00", Assert.Single(literalBranchPage.Items).Name);
+            var foreignBranchPage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceBranchDto>>>(
+                await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), search: "Foreign")).Value!;
+            Assert.Empty(foreignBranchPage.Items);
+            Assert.Equal(0, foreignBranchPage.TotalCount);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), pageSize: 100)).StatusCode);
+
             var changedBranch = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
                 await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), branchDetail.Id,
                     new("Updated", "City", "Address", null, branchDetail.Version), default)).Value!;

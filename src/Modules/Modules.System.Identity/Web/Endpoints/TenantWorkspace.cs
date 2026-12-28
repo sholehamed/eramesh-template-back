@@ -53,6 +53,13 @@ public static class TenantWorkspace
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
             .WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/paged", GetBranchPage)
+            .RequireAuthorization()
+            .Produces<DirectoryPage<WorkspaceBranchDto>>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
+            .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}", GetBranch)
             .RequireAuthorization()
             .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
@@ -351,6 +358,46 @@ public static class TenantWorkspace
         return Results.Ok(branches);
     }
 
+
+    // Additive bounded list contract for the workspace grid. The legacy list
+    // remains available for existing clients with exactly the same scope.
+    public static async Task<IResult> GetBranchPage(
+        ITenantContext current, IdentityDbContext db, HttpContext http,
+        int page = 1, int pageSize = 10, string? search = null, CancellationToken ct = default)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (current.IsSystemContext || current.ActiveTenantId is not Guid tenantId ||
+            !current.ReadableTenantIds.Contains(tenantId))
+            return DeniedAfterAuthentication();
+
+        if (!await db.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId && t.IsActive, ct))
+            return Results.NotFound();
+
+        search = search?.Trim();
+        if (page < 1 || pageSize is not (10 or 25 or 50) || search?.Length > 120)
+            return Results.BadRequest();
+
+        var query = db.Branches.AsNoTracking().Where(b => b.TenantId == tenantId);
+        if (!string.IsNullOrEmpty(search))
+        {
+            var term = search.ToUpperInvariant();
+            // SQL Server and PostgreSQL translate Contains as a literal substring,
+            // not a user-provided LIKE pattern. Case-fold fields in the database.
+            query = query.Where(b => b.Name.ToUpper().Contains(term) ||
+                b.City.ToUpper().Contains(term) || b.Address.ToUpper().Contains(term) ||
+                (b.Phone != null && b.Phone.ToUpper().Contains(term)));
+        }
+
+        var count = await query.CountAsync(ct);
+        var lastPage = count == 0 ? 1 : (count - 1) / pageSize + 1;
+        var actualPage = Math.Min(page, lastPage);
+        var rows = await query.OrderByDescending(b => b.IsMain).ThenBy(b => b.Name).ThenBy(b => b.Id)
+            .Skip((actualPage - 1) * pageSize).Take(pageSize)
+            .Select(b => new WorkspaceBranchDto(b.Id, b.Name, b.City, b.Address, b.Phone, b.IsMain))
+            .ToListAsync(ct);
+        return Results.Ok(new DirectoryPage<WorkspaceBranchDto>(rows, actualPage, actualPage < lastPage)
+            { TotalCount = count });
+    }
 
     public static async Task<IResult> GetBranch(
         ITenantContext current, IdentityDbContext db, HttpContext http,
