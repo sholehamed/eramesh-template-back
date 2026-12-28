@@ -1,4 +1,4 @@
-# Operational branch isolation (first integration slice)
+# Operational branch isolation (tracked persistence integration)
 
 Tenant-wide IAM, users, branch setup, and branch membership administration do not require a selected branch. A product entity that belongs to a branch must implement both `IMustHaveTenant` and `IMustHaveBranch`.
 
@@ -6,6 +6,8 @@ Before a branch-bound operation, resolve `TenantOperationalBranchScope.ResolveAs
 
 For product reads, compose `scope.Restrict(query)` before pagination, aggregation, or lookup by ID. For new records only, `scope.StampNew(entity)` requires a writable tenant, rejects mismatched nonempty IDs and assigns both IDs server-side. Product permission checks are still required; tenant write scope is not a feature grant.
 
-This is an opt-in building block, not a global EF query filter or an automatic save interceptor. No current template product entities use it. The next slice must enforce existing-record updates/deletes and branch isolation in product persistence, including detached entities, bulk operations and provider tests. Do not expose a branch-bound endpoint until its complete authorization/persistence path is in place. Resolve scope anew per operation, do not persist or share scope across requests.
+For a product DbContext, call `OperationalBranchSaveChangesInterceptor.ConfigureModel(builder)` after all entity mappings and always attach `new OperationalBranchSaveChangesInterceptor(scope)` to its options, even if scope is null. Use an operation-local context (never pool or reuse a context/interceptor carrying a specific operation scope). The guard rejects branch-bound writes without writable scope, stamps new records, rejects reassignment and requires both scope columns to be non-generated EF concurrency tokens. EF includes their original values in the actual UPDATE/DELETE predicates: fabricated detached originals do not authorize a row in another branch or tenant. Map the resulting concurrency exception to the existing generic conflict/not-found handling, without exposing foreign-row existence. Apply ordinary row-version concurrency as appropriate too.
+
+The guard is opt-in and protects tracked SaveChanges only. No current template product entity or production context is changed. Before exposing a product endpoint, enforce scope on every read (including navigation, tracked entities and projections), review relationships/cascade behavior with tenant+branch scoped foreign keys, register product permissions, and ensure the interceptor cannot be omitted from runtime options. ExecuteUpdate/Delete, raw SQL, import/seed and background jobs bypass SaveChanges: they are not authorized by this guard and must not be used on operational data until specifically protected. No global query filter yet. Resolve scope anew per operation; live revocation is checked at resolution, not atomically with a separate product database transaction.
 
 No current HTTP contract, browser selection or UI changes. Frontend continues to use the verified branch-context GET/PUT and existing zero/one/many presentation. BFF bridge scope and production gate are unchanged.

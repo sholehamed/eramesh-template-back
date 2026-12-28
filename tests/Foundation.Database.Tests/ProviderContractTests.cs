@@ -30,6 +30,8 @@ public sealed class ProviderContractTests
 {
     private sealed class OperationalBranchProbe : Domain.Shared.Common.IMustHaveTenant, Domain.Shared.Common.IMustHaveBranch
     {
+        public Guid Id { get; set; }
+        public string Name { get; set; } = "";
         public Guid TenantId { get; set; }
         public Guid BranchId { get; set; }
     }
@@ -1352,6 +1354,8 @@ public sealed class ProviderContractTests
             var selectedRecord = await selectedScope.Restrict(records).SingleAsync();
             Assert.Equal(own.Id, selectedRecord.TenantId);
             Assert.Equal(newMainId, selectedRecord.BranchId);
+            await VerifyOperationalBranchPersistenceAsync(selectedScope, readScope, secondBranchId, foreignBranch.TenantId);
+
             using (ordinaryActor.DisableFilter())
                 Assert.Null(await TenantOperationalBranchScope.ResolveAsync(ordinaryActor, db, memberHttp, default));
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
@@ -3150,6 +3154,109 @@ public sealed class ProviderContractTests
             ["ConnectionStrings:Application"] = connectionString
         }).Build();
         return DatabaseConfiguration.Read(config);
+    }
+
+    // Exercise actual EF SQL predicates, including forged detached originals,
+    // on a separate synthetic product database. No template migration changes.
+    private static async Task VerifyOperationalBranchPersistenceAsync(
+        TenantOperationalBranchScope selected, TenantOperationalBranchScope readOnly,
+        Guid otherBranch, Guid otherTenant)
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<OperationalProbeContext>();
+        database.ConfigureContext(options, "OperationalProbe", typeof(OperationalProbeContext),
+            typeof(OperationalProbeContext).Assembly.FullName);
+        await using var setup = new OperationalProbeContext(options.Options);
+        OperationalProbeContext Open(TenantOperationalBranchScope? active) =>
+            new(new DbContextOptionsBuilder<OperationalProbeContext>(options.Options)
+                .AddInterceptors(new OperationalBranchSaveChangesInterceptor(active)).Options);
+
+        var sibling = new OperationalBranchProbe { Id = Guid.NewGuid(), TenantId = selected.TenantId,
+            BranchId = otherBranch, Name = "sibling" };
+        // Same branch ID in another tenant intentionally tests the second predicate independently.
+        var foreign = new OperationalBranchProbe { Id = Guid.NewGuid(), TenantId = otherTenant,
+            BranchId = selected.BranchId, Name = "foreign" };
+        var localId = Guid.NewGuid();
+        try
+        {
+            Assert.True(await setup.Database.EnsureCreatedAsync());
+            setup.AddRange(sibling, foreign); // isolated test fixture only, not a runtime bypass
+            await setup.SaveChangesAsync();
+            setup.ChangeTracker.Clear();
+
+            await using (var db = Open(selected))
+            {
+                var local = new OperationalBranchProbe { Id = localId, Name = "local" };
+                db.Add(local);
+                await db.SaveChangesAsync();
+                Assert.Equal(selected.TenantId, local.TenantId);
+                Assert.Equal(selected.BranchId, local.BranchId);
+                db.ChangeTracker.Clear();
+                var loaded = await selected.Restrict(db.Rows).SingleAsync();
+                Assert.Equal(localId, loaded.Id);
+                loaded.Name = "updated";
+                Assert.Equal(1, db.SaveChanges()); // synchronous overload
+                loaded.BranchId = otherBranch;
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => db.SaveChangesAsync());
+            }
+
+            foreach (var denied in new TenantOperationalBranchScope?[] { null, readOnly })
+            {
+                await using var db = Open(denied);
+                db.Add(new OperationalBranchProbe { Id = Guid.NewGuid(), Name = "denied" });
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => db.SaveChangesAsync());
+            }
+            await using (var db = Open(selected))
+            {
+                db.Add(new OperationalBranchProbe { Id = Guid.NewGuid(), BranchId = otherBranch, Name = "denied" });
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => db.SaveChangesAsync());
+            }
+
+            // Detached payload lies about original ownership; SQL itself must
+            // reject the actual row in either the other branch or other tenant.
+            foreach (var target in new[] { sibling, foreign })
+            {
+                await using (var db = Open(selected))
+                {
+                    db.Update(new OperationalBranchProbe { Id = target.Id, TenantId = selected.TenantId,
+                        BranchId = selected.BranchId, Name = "forged" });
+                    await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync());
+                }
+                await using (var db = Open(selected))
+                {
+                    db.Remove(new OperationalBranchProbe { Id = target.Id, TenantId = selected.TenantId,
+                        BranchId = selected.BranchId });
+                    await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync());
+                }
+            }
+
+            await using (var db = Open(selected))
+            {
+                var local = await selected.Restrict(db.Rows).SingleAsync();
+                Assert.Equal("updated", local.Name);
+                db.Remove(local);
+                await db.SaveChangesAsync();
+            }
+            Assert.Equal(2, await setup.Rows.CountAsync());
+            Assert.Equal("sibling", await setup.Rows.Where(x => x.Id == sibling.Id).Select(x => x.Name).SingleAsync());
+            Assert.Equal("foreign", await setup.Rows.Where(x => x.Id == foreign.Id).Select(x => x.Name).SingleAsync());
+        }
+        finally
+        {
+            setup.ChangeTracker.Clear();
+            await setup.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private sealed class OperationalProbeContext(DbContextOptions<OperationalProbeContext> options) : DbContext(options)
+    {
+        public DbSet<OperationalBranchProbe> Rows => Set<OperationalBranchProbe>();
+        protected override void OnModelCreating(ModelBuilder builder)
+        {
+            builder.Entity<OperationalBranchProbe>().HasKey(x => x.Id);
+            builder.Entity<OperationalBranchProbe>().Property(x => x.Id).ValueGeneratedNever();
+            OperationalBranchSaveChangesInterceptor.ConfigureModel(builder);
+        }
     }
 
     private sealed class ProbeRow
