@@ -123,6 +123,10 @@ public static class FeatureRegistryDefinitions
 
     public static readonly IReadOnlyList<UiElement> UiElements =
     [
+        new("system.plan-catalog", "system.plan-catalog.action.new-revision", "ایجاد نسخه جدید پلن",
+            null, UiResourceType.ACTION, "PLAN-CATALOG.CREATE", true),
+        new("system.plan-catalog", "system.plan-catalog.action.publish", "انتشار پلن",
+            null, UiResourceType.ACTION, "PLAN-CATALOG.PUBLISH", true),
         new("system.plan-catalog", "system.plan-catalog.edit", "ویرایش پیش‌نویس پلن",
             "/system/plan-catalog/:versionId/edit", UiResourceType.PAGE, "PLAN-CATALOG.UPDATE", true),
         new("system.plan-catalog", "system.plan-catalog.create", "ایجاد پلن",
