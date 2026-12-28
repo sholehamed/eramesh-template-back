@@ -151,12 +151,17 @@ public sealed class SystemPlanCatalogAdminService(
             !OptionalText(request.Description, 1000) ||
             !OptionalText(request.DisplaySubtitle, 1000))
             return new(false, "invalid_plan_fields");
-        if (!db.Database.IsSqlServer())
-            return new(false, "sql_server_required");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_database_provider");
 
         var strategy = db.Database.CreateExecutionStrategy();
+        var attempted = false;
         return await strategy.ExecuteAsync(async () =>
         {
+            // A provider retry must reload the committed state, not reuse
+            // tracked rows from an aborted transaction.
+            if (attempted) db.ChangeTracker.Clear();
+            attempted = true;
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             if (await db.CatalogPlans.AnyAsync(x => x.Code == request.Code, ct))
                 return new OperationResult(false, "duplicate_plan_code");
@@ -193,11 +198,16 @@ public sealed class SystemPlanCatalogAdminService(
 
     public async Task<OperationResult> CreateRevisionAsync(Guid planId, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer())
-            return new(false, "sql_server_required");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_database_provider");
         var strategy = db.Database.CreateExecutionStrategy();
+        var attempted = false;
         return await strategy.ExecuteAsync(async () =>
         {
+            // A provider retry must reload the committed state, not reuse
+            // tracked rows from an aborted transaction.
+            if (attempted) db.ChangeTracker.Clear();
+            attempted = true;
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var plan = await db.CatalogPlans.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Id == planId && x.IsActive, ct);
@@ -257,13 +267,18 @@ public sealed class SystemPlanCatalogAdminService(
     public async Task<OperationResult> ReplaceDraftAsync(
         Guid versionId, DraftInput input, CancellationToken ct)
     {
-        if (!db.Database.IsSqlServer())
-            return new(false, "sql_server_required");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_database_provider");
         var validation = ValidateInput(input);
         if (validation is not null) return new(false, validation);
         var strategy = db.Database.CreateExecutionStrategy();
+        var attempted = false;
         return await strategy.ExecuteAsync(async () =>
         {
+            // A provider retry must reload the committed state, not reuse
+            // tracked rows from an aborted transaction.
+            if (attempted) db.ChangeTracker.Clear();
+            attempted = true;
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var version = await db.CatalogPlanVersions
                 .SingleOrDefaultAsync(x => x.Id == versionId, ct);
@@ -554,11 +569,16 @@ public sealed class SystemPlanCatalogAdminService(
         if (expectedFingerprint is not { Length: 64 } ||
             expectedFingerprint.Any(c => !Uri.IsHexDigit(c)))
             return new(false, "invalid_fingerprint");
-        if (!db.Database.IsSqlServer())
-            return new(false, "sql_server_required");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_database_provider");
         var strategy = db.Database.CreateExecutionStrategy();
+        var attempted = false;
         return await strategy.ExecuteAsync(async () =>
         {
+            // A provider retry must reload the committed state, not reuse
+            // tracked rows from an aborted transaction.
+            if (attempted) db.ChangeTracker.Clear();
+            attempted = true;
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var preview = await PreviewAsync(versionId, ct);
             if (!preview.CanPublish)
