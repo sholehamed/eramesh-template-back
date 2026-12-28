@@ -262,18 +262,18 @@ public sealed partial class ProviderContractTests
             await using (var memberDb = new IdentityDbContext(options.Options, memberScope))
             {
                 var profileHttp = new DefaultHttpContext();
-                var profile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
+                var selfProfile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
                     await TenantWorkspace.GetMyProfile(memberScope, memberDb, profileHttp, default)).Value!;
                 Assert.Equal("no-store", profileHttp.Response.Headers.CacheControl.ToString());
-                Assert.Equal(ordinaryMember.Id, profile.Id);
-                Assert.Equal(receipt.TenantId, profile.TenantId);
-                Assert.True(profile.CanEdit);
-                var edit = new TenantSelfProfileWriter.UpdateRequest("Edited", "Member", profile.Version);
+                Assert.Equal(ordinaryMember.Id, selfProfile.Id);
+                Assert.Equal(receipt.TenantId, selfProfile.TenantId);
+                Assert.True(selfProfile.CanEdit);
+                var edit = new TenantSelfProfileWriter.UpdateRequest("Edited", "Member", selfProfile.Version);
                 var updated = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
                     await TenantWorkspace.UpdateMyProfile(memberScope, memberDb, new DefaultHttpContext(), edit, default)).Value!;
                 Assert.Equal("Edited", updated.FirstName);
-                Assert.Equal(profile.UserName, updated.UserName);
-                Assert.NotEqual(profile.Version, updated.Version);
+                Assert.Equal(selfProfile.UserName, updated.UserName);
+                Assert.NotEqual(selfProfile.Version, updated.Version);
                 Assert.Equal(409, Status(await TenantWorkspace.UpdateMyProfile(
                     memberScope, memberDb, new DefaultHttpContext(), edit, default)));
                 Assert.Equal(400, Status(await TenantWorkspace.UpdateMyProfile(
