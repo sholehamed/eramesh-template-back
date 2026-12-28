@@ -31,8 +31,9 @@ public sealed class TenantWriteIsolationSqlServerTests
             await catalog.ApplyAsync(preview.Fingerprint);
             var codes = TenantWorkspacePermissionCatalog.Definitions
                 .Select(x => x.Key).ToArray();
-            Assert.Equal(20, codes.Length);
+            Assert.Equal(21, codes.Length);
             Assert.Contains("TENANT.MEMBERS.UPDATE", codes);
+            Assert.Contains("TENANT.BRANCHES.CHANGE-MAIN", codes);
 
             var id = Guid.NewGuid();
             var owner = new User(id, "new-tenant-owner", "owner@example.test",
