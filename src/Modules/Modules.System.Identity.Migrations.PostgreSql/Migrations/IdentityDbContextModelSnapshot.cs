@@ -2242,6 +2242,65 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Users");
             });
 
+        modelBuilder.Entity("Modules.System.Identity.Domain.Entities.BranchMembership", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("CreatedBy")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("CreatedByIp")
+                    .HasMaxLength(45)
+                    .HasColumnType("character varying(45)");
+
+                b.Property<Guid>("BranchId")
+                    .HasColumnType("uuid");
+
+                b.Property<bool>("IsAssigned")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTime?>("LastModifiedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastModifiedBy")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("LastModifiedByIp")
+                    .HasMaxLength(45)
+                    .HasColumnType("character varying(45)");
+
+                b.Property<uint>("RowVersion")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CreatedAt")
+                    .IsDescending();
+
+                b.HasIndex("BranchId");
+
+                b.HasIndex("UserId");
+
+                b.HasIndex("TenantId", "UserId", "BranchId")
+                    .IsUnique();
+
+                b.ToTable("BranchMemberships");
+            });
+
         modelBuilder.Entity("Modules.System.Identity.Domain.Entities.UserGroup", b =>
             {
                 b.Property<Guid>("Id")
@@ -3084,6 +3143,25 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
                     .HasForeignKey("TenantId");
 
                 b.Navigation("Tenant");
+            });
+
+        modelBuilder.Entity("Modules.System.Identity.Domain.Entities.BranchMembership", b =>
+            {
+                b.HasOne("Modules.System.Identity.Domain.Entities.Branch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Modules.System.Identity.Domain.Entities.User", "User")
+                    .WithMany()
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.Navigation("Branch");
+
+                b.Navigation("User");
             });
 
         modelBuilder.Entity("Modules.System.Identity.Domain.Entities.UserGroup", b =>

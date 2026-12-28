@@ -67,7 +67,8 @@ public sealed class DefaultSeedDataTests
             x => x.Route == "/system/feature-registry" &&
                  x.ReadPermission == "FEATURE-REGISTRY.READ");
 
-        Assert.Equal(21, TenantWorkspacePermissionCatalog.Definitions.Count);
+        Assert.Equal(22, TenantWorkspacePermissionCatalog.Definitions.Count);
+        Assert.Contains(TenantWorkspacePermissionCatalog.Definitions, x => x.Key == TenantWorkspacePermissionCatalog.BranchesAssignMembers);
         var mainChange = Assert.Single(TenantWorkspacePermissionCatalog.Definitions,
             x => x.Key == TenantWorkspacePermissionCatalog.BranchesChangeMain);
         Assert.Equal("ACTION", mainChange.Kind);

@@ -1252,6 +1252,41 @@ public sealed class ProviderContractTests
             Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.ChangeMainBranch(current, db, new DefaultHttpContext(), newMainId, mainChange, default)).StatusCode);
 
+            var allocation = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBranchMemberWriter.MemberPage>>(
+                await TenantWorkspace.GetBranchMembers(current, db, new DefaultHttpContext(), newMainId, 1, default)).Value!;
+            Assert.DoesNotContain(allocation.Items, x => x.Id == actor.Id);
+            Assert.False(Assert.Single(allocation.Items.Where(x => x.Id == member.Id)).Assigned);
+            Assert.False(await TenantBranchMemberWriter.CanWriteAsync(ordinaryActor, db, default));
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, actor.Id,
+                    new(true, allocation.Version), scope, default)).StatusCode);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, member.Id,
+                    new(null, allocation.Version), scope, default)).StatusCode);
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, member.Id,
+                    new(true, allocation.Version), scope, default)).StatusCode);
+            var granted = await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.BranchId == newMainId && x.UserId == member.Id);
+            Assert.True(granted.IsAssigned);
+            Assert.Equal(actor.Id, granted.CreatedBy);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, member.Id,
+                    new(false, allocation.Version), scope, default)).StatusCode);
+            var allocated = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBranchMemberWriter.MemberPage>>(
+                await TenantWorkspace.GetBranchMembers(current, db, new DefaultHttpContext(), newMainId, 1, default)).Value!;
+            Assert.True(Assert.Single(allocated.Items.Where(x => x.Id == member.Id)).Assigned);
+            Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeBranchMember(current, db, new DefaultHttpContext(), newMainId, member.Id,
+                    new(false, allocated.Version), scope, default)).StatusCode);
+            var revoked = await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.Id == granted.Id);
+            Assert.False(revoked.IsAssigned);
+            Assert.Equal(actor.Id, revoked.LastModifiedBy);
+            await using (var denyDb = new IdentityDbContext(scopedOptions.Options, current))
+            {
+                denyDb.BranchMemberships.Add(new BranchMembership { TenantId = own.Id, UserId = member.Id, BranchId = newMainId });
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => denyDb.SaveChangesAsync());
+            }
+
             var changedBranch = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
                 await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), branchDetail.Id,
                     new("Updated", "City", "Address", null, branchDetail.Version), default)).Value!;

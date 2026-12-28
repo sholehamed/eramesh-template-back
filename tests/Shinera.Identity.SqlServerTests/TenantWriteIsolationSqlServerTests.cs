@@ -31,7 +31,7 @@ public sealed class TenantWriteIsolationSqlServerTests
             await catalog.ApplyAsync(preview.Fingerprint);
             var codes = TenantWorkspacePermissionCatalog.Definitions
                 .Select(x => x.Key).ToArray();
-            Assert.Equal(21, codes.Length);
+            Assert.Equal(22, codes.Length);
             Assert.Contains("TENANT.MEMBERS.UPDATE", codes);
             Assert.Contains("TENANT.BRANCHES.CHANGE-MAIN", codes);
 

@@ -17,6 +17,7 @@ namespace Modules.System.Identity.Application.Abstractions
         DbSet<Tenant> Tenants { get; }
         DbSet<BusinessProfile> BusinessProfiles { get; }
         DbSet<Branch> Branches { get; }
+        DbSet<BranchMembership> BranchMemberships { get; }
         DbSet<UserGroup> UserGroups { get; }
         DbSet<UserPermission> UserPermissions { get; }
         DbSet<UserRole> UserRoles { get; }

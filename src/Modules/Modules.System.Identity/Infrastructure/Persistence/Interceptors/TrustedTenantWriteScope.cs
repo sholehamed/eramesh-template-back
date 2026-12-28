@@ -40,7 +40,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             !subject.WritableTenantIds.Contains(tenantId) ||
             !subject.ReadableTenantIds.Contains(tenantId) ||
             targetId == Guid.Empty || targetId == actor ||
-            kind is not ("UserRole" or "RolePermission" or "UserGroup" or "GroupRole") ||
+            kind is not ("UserRole" or "RolePermission" or "UserGroup" or "GroupRole" or "BranchMembership") ||
             relatedIds.Count == 0 || relatedIds.Any(id => id == Guid.Empty) ||
             relatedIds.Distinct().Count() != relatedIds.Count ||
             _tenantGrantIntent is not null || _platformActor is not null ||
@@ -68,6 +68,10 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
                 ug.TenantId == intent.TenantId &&
                 ug.GroupId == intent.TargetId &&
                 intent.RelatedIds.Contains(ug.UserId),
+            BranchMembership bm => intent.Kind == "BranchMembership" &&
+                bm.TenantId == intent.TenantId &&
+                bm.UserId == intent.TargetId &&
+                intent.RelatedIds.Contains(bm.BranchId),
             GroupRole gr => intent.Kind == "GroupRole" &&
                 gr.TenantId == intent.TenantId &&
                 gr.GroupId == intent.TargetId &&
@@ -102,6 +106,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
     {
         // Always protected from generic master writes. These assignments
         // need separate audited, target-validated grant APIs.
+        BranchMembership => false,
         UserRole ur => _grantIntent is
             { Kind: PlatformGrantMutationKind.UserRoles } intent &&
             ur.UserId == intent.TargetId &&

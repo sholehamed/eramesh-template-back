@@ -118,6 +118,16 @@ public sealed class TenantSaveChangesInterceptor(
                         "Tenant grant mutation requires a reviewed, target-bound operation.");
             }
 
+            if (entry.Entity is BranchMembership)
+            {
+                if (entry.State == EntityState.Deleted ||
+                    (entry.State == EntityState.Modified &&
+                     (entry.Property(nameof(BranchMembership.UserId)).IsModified ||
+                      entry.Property(nameof(BranchMembership.BranchId)).IsModified)) ||
+                    !trustedWrites.AllowsTenantGrantMutation(entry.Entity))
+                    throw new UnauthorizedAccessException("Branch membership requires a matching reviewed grant operation; revoke instead of delete.");
+            }
+
             // GroupRole/UserGroup now require exact target-bound trusted intents
             // above, while direct UserPermission remains categorically denied.
             // Never let generic CRUD write privileged relationships.
