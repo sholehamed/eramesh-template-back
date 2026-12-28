@@ -55,7 +55,13 @@ public sealed class TenantPlanCheckoutService(
             request.IdempotencyKey.Any(x => !char.IsAsciiLetterOrDigit(x) &&
                                              x is not ('-' or '_')))
             return new(false, "invalid_request");
-        if (!db.Database.IsSqlServer()) return new(false, "sql_server_required");
+        // Ordinary server-priced pending orders use the same relational
+        // serializable transaction on both providers. Coupon checkout still
+        // relies on the SQL Server lock/settlement implementation; fail closed
+        // until its global redemption cap has a real PostgreSQL adapter.
+        if (!db.Database.IsSqlServer() &&
+            (!db.Database.IsNpgsql() || request.CouponCode is not null))
+            return new(false, "sql_server_required");
 
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
