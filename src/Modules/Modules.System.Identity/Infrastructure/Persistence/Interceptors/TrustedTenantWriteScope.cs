@@ -19,9 +19,10 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
     private PlatformGrantIntent? _grantIntent;
     private TenantGrantIntent? _tenantGrantIntent;
     private SettlementIntent? _settlementIntent;
+    private PaymentCodeAdminIntent? _paymentCodeAdminIntent;
 
     private sealed record SettlementIntent(Guid ActorId, Guid TenantId, Guid OrderId,
-        Guid PlanVersionId, Guid? CouponId, string ReceiptReference);
+        Guid PlanVersionId, Guid? CouponId, string ReceiptReference, Guid? PaymentCodeId = null);
 
     // Only the independently authorized settlement writer may enter this scope.
     // No master/tenant-wide write permission is granted.
@@ -32,7 +33,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             actorId == Guid.Empty || order.TenantId == Guid.Empty || order.Id == Guid.Empty ||
             order.PlanVersionId == Guid.Empty || order.Status != "Pending" ||
             string.IsNullOrWhiteSpace(reference) || _settlementIntent is not null ||
-            _platformActor is not null || _tenantGrantIntent is not null || IsBootstrap)
+            _platformActor is not null || _tenantGrantIntent is not null || _paymentCodeAdminIntent is not null || IsBootstrap)
             throw new UnauthorizedAccessException("A verified, order-bound settlement scope is required.");
 
         _settlementIntent = new(actorId, order.TenantId, order.Id, order.PlanVersionId, order.CouponId, reference);
@@ -40,17 +41,61 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
         return new GuardedScope(() => _settlementIntent = null);
     }
 
+    internal IDisposable BeginPaymentCodeRedemption(ITenantContext subject, TenantPlanOrder order,
+        CatalogPaymentCode code, string reference)
+    {
+        if (subject.IsSystemContext || subject.UserId is not Guid actor || actor == Guid.Empty ||
+            subject.ActiveTenantId != order.TenantId || subject.HomeTenantId != order.TenantId ||
+            !subject.WritableTenantIds.Contains(order.TenantId) || !subject.ReadableTenantIds.Contains(order.TenantId) ||
+            order.Status != "Pending" || order.Id == Guid.Empty || order.NetAmount <= 0 ||
+            code.Id == Guid.Empty || code.RedeemedOrderId.HasValue || code.RedeemedAtUtc.HasValue ||
+            !code.IsActive || code.Amount != order.NetAmount || code.Currency != order.Currency ||
+            _settlementIntent is not null || _paymentCodeAdminIntent is not null ||
+            _tenantGrantIntent is not null || _platformActor is not null || IsBootstrap)
+            throw new UnauthorizedAccessException("An authorized order-bound payment code operation is required.");
+
+        _settlementIntent = new(actor, order.TenantId, order.Id, order.PlanVersionId, order.CouponId,
+            reference, code.Id);
+        return new GuardedScope(() => _settlementIntent = null);
+    }
+
+    private sealed record PaymentCodeAdminIntent(Guid ActorId, Guid CodeId, bool Disable);
+
+    internal IDisposable BeginPaymentCodeAdministration(ITenantContext subject, Guid codeId, bool disable)
+    {
+        if (!subject.IsSystemContext || !subject.IsSuperAdmin || subject.UserId is not Guid actor ||
+            actor == Guid.Empty || codeId == Guid.Empty || _paymentCodeAdminIntent is not null ||
+            _settlementIntent is not null || _platformActor is not null ||
+            _tenantGrantIntent is not null || IsBootstrap)
+            throw new UnauthorizedAccessException("An authorized code-bound administration operation is required.");
+        _paymentCodeAdminIntent = new(actor, codeId, disable);
+        return new GuardedScope(() => _paymentCodeAdminIntent = null);
+    }
+
+    internal bool HasPaymentCodeAdminIntent => _paymentCodeAdminIntent is not null;
+
+    internal bool AllowsPaymentCodeAdministration(ITenantContext subject, CatalogPaymentCode code,
+        Microsoft.EntityFrameworkCore.EntityState state) =>
+        _paymentCodeAdminIntent is { } intent && subject.IsSystemContext && subject.IsSuperAdmin &&
+        subject.UserId == intent.ActorId && code.Id == intent.CodeId &&
+        !code.RedeemedOrderId.HasValue && !code.RedeemedAtUtc.HasValue &&
+        (intent.Disable ? state == Microsoft.EntityFrameworkCore.EntityState.Modified && !code.IsActive :
+            state == Microsoft.EntityFrameworkCore.EntityState.Added && code.IsActive);
+
     internal bool HasSettlementIntent => _settlementIntent is not null;
 
     internal bool AllowsSettlementMutation(ITenantContext subject, object entity,
         Microsoft.EntityFrameworkCore.EntityState state) =>
-        _settlementIntent is { } intent && subject.IsSystemContext && subject.IsSuperAdmin &&
-        subject.UserId == intent.ActorId && entity switch
+        _settlementIntent is { } intent && subject.UserId == intent.ActorId &&
+        (intent.PaymentCodeId is null ? subject.IsSystemContext && subject.IsSuperAdmin :
+            !subject.IsSystemContext && subject.ActiveTenantId == intent.TenantId &&
+            subject.HomeTenantId == intent.TenantId && subject.WritableTenantIds.Contains(intent.TenantId)) &&
+        entity switch
         {
             TenantPlanOrder order => state == Microsoft.EntityFrameworkCore.EntityState.Modified &&
                 order.TenantId == intent.TenantId && order.Id == intent.OrderId &&
                 order.PlanVersionId == intent.PlanVersionId && order.CouponId == intent.CouponId &&
-                order.Status == "Settled" && order.SettlementKind == "ExternalManual" &&
+                order.Status == "Settled" && order.SettlementKind == (intent.PaymentCodeId.HasValue ? "PaymentCode" : "ExternalManual") &&
                 order.SettlementReference == intent.ReceiptReference && order.SettledAtUtc.HasValue,
             TenantSubscription subscription => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
                 subscription.TenantId == intent.TenantId && subscription.SourceOrderId == intent.OrderId &&
@@ -58,6 +103,9 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             CatalogCouponRedemption redemption => state == Microsoft.EntityFrameworkCore.EntityState.Added &&
                 redemption.TenantId == intent.TenantId && redemption.OrderId == intent.OrderId &&
                 redemption.CouponId == intent.CouponId,
+            CatalogPaymentCode code => state == Microsoft.EntityFrameworkCore.EntityState.Modified &&
+                intent.PaymentCodeId == code.Id && code.RedeemedOrderId == intent.OrderId &&
+                code.RedeemedAtUtc.HasValue && code.IsActive,
             _ => false
         };
 
@@ -85,7 +133,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
             kind is not ("UserRole" or "RolePermission" or "UserGroup" or "GroupRole" or "BranchMembership") ||
             relatedIds.Count == 0 || relatedIds.Any(id => id == Guid.Empty) ||
             relatedIds.Distinct().Count() != relatedIds.Count ||
-            _tenantGrantIntent is not null || _platformActor is not null || _settlementIntent is not null ||
+            _tenantGrantIntent is not null || _platformActor is not null || _settlementIntent is not null || _paymentCodeAdminIntent is not null ||
             IsBootstrap)
             throw new UnauthorizedAccessException(
                 "An explicit, non-nested, writable Tenant grant scope is required.");
@@ -181,7 +229,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
     /// <summary>For startup migrations/seeding, never for a request handler.</summary>
     internal IDisposable BeginBootstrapWrites()
     {
-        if (_settlementIntent is not null)
+        if (_settlementIntent is not null || _paymentCodeAdminIntent is not null)
             throw new UnauthorizedAccessException("Bootstrap cannot be nested in settlement.");
         _bootstrapDepth++;
         logger.LogWarning("Trusted bootstrap write scope entered");
@@ -201,7 +249,7 @@ public sealed class TrustedTenantWriteScope(ILogger<TrustedTenantWriteScope> log
         if (!subject.IsSystemContext || !subject.IsSuperAdmin ||
             subject.UserId != actorUserId || actorUserId == Guid.Empty ||
             storageTenantId != DefaultSeedData.MasterTenant.Id ||
-            (_platformActor.HasValue || _settlementIntent is not null))
+            (_platformActor.HasValue || _settlementIntent is not null || _paymentCodeAdminIntent is not null))
         {
             throw new UnauthorizedAccessException("Platform write scope requires a verified system administrator and the master storage scope.");
         }
