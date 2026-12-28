@@ -39,7 +39,7 @@ public static class InitialAccessBootstrap
         // unique Permission.Code index. Never create a partial catalog with
         // an ambiguous global Permission.Code namespace.
         var applied = await db.Database.GetAppliedMigrationsAsync(ct);
-        if (!applied.Contains("20261024200000_permissioncodeuniqueness",
+        if (!applied.Contains(PermissionUniquenessMigration.For(db),
                 StringComparer.Ordinal))
             throw new InvalidOperationException(
                 "Fresh-install catalog bootstrap requires the reviewed Permission.Code uniqueness migration.");
