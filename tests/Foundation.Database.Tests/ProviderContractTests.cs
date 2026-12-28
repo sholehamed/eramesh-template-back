@@ -28,6 +28,20 @@ namespace Foundation.Database.Tests;
 /// <summary>Same relational assertions on two real providers. Synthetic database only; never use production.</summary>
 public sealed class ProviderContractTests
 {
+    private sealed class RejectMainPromotion : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<Branch>().Any(e =>
+                    e.State == EntityState.Modified && e.Property(b => b.IsMain).IsModified && e.Entity.IsMain))
+                throw new DbUpdateException("Synthetic failure during main branch promotion.");
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task Shared_EF_and_Dapper_preserve_query_unique_and_rollback_behavior()
     {
@@ -1192,6 +1206,51 @@ public sealed class ProviderContractTests
             Assert.Equal(0, foreignBranchPage.TotalCount);
             Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
                 await TenantWorkspace.GetBranchPage(current, db, new DefaultHttpContext(), pageSize: 100)).StatusCode);
+
+            var newMainId = literalBranchPage.Items.Single().Id;
+            var previewMain = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMainBranchWriter.Preview>>(
+                await TenantWorkspace.GetMainBranchChange(current, db, new DefaultHttpContext(), newMainId, default)).Value!;
+            Assert.Equal("Page 11", previewMain.CurrentMain.Name);
+            Assert.Equal("Page 00", previewMain.Target.Name);
+            var mainChange = new TenantMainBranchWriter.ChangeRequest(previewMain.CurrentMain.Id,
+                previewMain.CurrentMain.Version, previewMain.Target.Version);
+            var mainAction = await setup.Permissions.SingleAsync(x => x.Code == TenantWorkspacePermissionCatalog.BranchesChangeMain);
+            var delegatedMain = new UserPermission { TenantId = own.Id, UserId = member.Id, PermissionId = mainAction.Id, IsGranted = true };
+            var denyOwnerMain = new UserPermission { TenantId = own.Id, UserId = actor.Id, PermissionId = mainAction.Id, IsGranted = false };
+            setup.UserPermissions.AddRange(delegatedMain, denyOwnerMain);
+            await setup.SaveChangesAsync();
+            var ordinaryActor = new TenantContext();
+            ordinaryActor.InitializeTenant(member.Id, own.Id, [own.Id], [own.Id], own.Id);
+            Assert.False(await TenantMainBranchWriter.CanWriteAsync(ordinaryActor, db, default));
+            Assert.False(await TenantMainBranchWriter.CanWriteAsync(current, db, default));
+            setup.UserPermissions.RemoveRange(delegatedMain, denyOwnerMain);
+            await setup.SaveChangesAsync();
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetMainBranchChange(current, db, new DefaultHttpContext(), foreignBranch.Id, default)).StatusCode);
+            var readOnly = new TenantContext();
+            readOnly.InitializeTenant(actor.Id, own.Id, [own.Id], [], own.Id);
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMainBranch(readOnly, db, new DefaultHttpContext(), newMainId, mainChange, default)).StatusCode);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMainBranch(current, db, new DefaultHttpContext(), newMainId,
+                    mainChange with { ExpectedTargetVersion = "AAAAAAAAAAA=" }, default)).StatusCode);
+
+            // A failure in the promotion SaveChanges must roll back demotion.
+            var failingOptions = new DbContextOptionsBuilder<IdentityDbContext>(scopedOptions.Options)
+                .AddInterceptors(new RejectMainPromotion()).Options;
+            await using (var failingDb = new IdentityDbContext(failingOptions, current))
+            {
+                Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                    await TenantWorkspace.ChangeMainBranch(current, failingDb, new DefaultHttpContext(), newMainId, mainChange, default)).StatusCode);
+            }
+            Assert.Equal(previewMain.CurrentMain.Id, await db.Branches.AsNoTracking().Where(x => x.IsMain).Select(x => x.Id).SingleAsync());
+            var mainChanged = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMainBranchWriter.BranchSnapshot>>(
+                await TenantWorkspace.ChangeMainBranch(current, db, new DefaultHttpContext(), newMainId, mainChange, default)).Value!;
+            Assert.Equal(newMainId, mainChanged.Id);
+            Assert.NotEqual(previewMain.Target.Version, mainChanged.Version);
+            Assert.Equal(newMainId, await db.Branches.AsNoTracking().Where(x => x.IsMain).Select(x => x.Id).SingleAsync());
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.ChangeMainBranch(current, db, new DefaultHttpContext(), newMainId, mainChange, default)).StatusCode);
 
             var changedBranch = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
                 await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), branchDetail.Id,

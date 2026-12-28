@@ -66,6 +66,14 @@ public static class TenantWorkspace
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
             .WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}/main-change", GetMainBranchChange)
+            .RequireAuthorization().Produces<TenantMainBranchWriter.Preview>()
+            .Produces(StatusCodes.Status403Forbidden).Produces(StatusCodes.Status404NotFound)
+            .Produces(StatusCodes.Status409Conflict).WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}/main-change", ChangeMainBranch)
+            .RequireAuthorization().Produces<TenantMainBranchWriter.BranchSnapshot>()
+            .Produces(StatusCodes.Status400BadRequest).Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound).Produces(StatusCodes.Status409Conflict).WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", CreateBranch)
             .RequireAuthorization()
             .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
@@ -412,9 +420,42 @@ public static class TenantWorkspace
         return branch is null ? Results.NotFound() : Results.Ok(BranchDto(branch));
     }
 
+    public static async Task<IResult> GetMainBranchChange(ITenantContext current, IdentityDbContext db,
+        HttpContext http, Guid id, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var preview = await TenantMainBranchWriter.ReadAsync(current, db, id, ct);
+            return preview is null ? Results.NotFound() : Results.Ok(preview);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (MainBranchConflictException) { return Results.Conflict(new { code = "main_branch_conflict" }); }
+    }
+
+    public static async Task<IResult> ChangeMainBranch(ITenantContext current, IdentityDbContext db,
+        HttpContext http, Guid id, TenantMainBranchWriter.ChangeRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var result = await TenantMainBranchWriter.ChangeAsync(current, db, id, request, ct);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (MainBranchValidationException) { return Results.BadRequest(); }
+        catch (MainBranchConflictException) { return Results.Conflict(new { code = "main_branch_conflict" }); }
+        catch (DbUpdateException) { return Results.Conflict(new { code = "main_branch_conflict" }); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Conflict(new { code = "main_branch_conflict" }); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Conflict(new { code = "main_branch_conflict" }); }
+    }
+
     // FR-10A: Limited branch writes. Tenant/actor identity is resolved
     // server-side and the explicit writable scope is required on every mutation.
-    // Main-branch designation, deletion and reassignment are NOT supported.
+    // Main designation is only changed by the dedicated owner action; deletion
+    // and branch/member reassignment are not supported here.
     public sealed record BranchWriteRequest(string? Name, string? City, string? Address, string? Phone,
         string? ExpectedVersion = null);
 
@@ -603,6 +644,8 @@ public static class TenantWorkspace
                 allowed = allowed && await TenantMemberStateWriter.CanWriteAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.BusinessUpdate)
                 allowed = allowed && await TenantBusinessProfileWriter.CanWriteAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.BranchesChangeMain)
+                allowed = allowed && await TenantMainBranchWriter.CanWriteAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }
