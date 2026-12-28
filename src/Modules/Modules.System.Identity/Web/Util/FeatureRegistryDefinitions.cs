@@ -123,6 +123,8 @@ public static class FeatureRegistryDefinitions
 
     public static readonly IReadOnlyList<UiElement> UiElements =
     [
+        new("system.plan-catalog", "system.plan-catalog.create", "ایجاد پلن",
+            "/system/plan-catalog/create", UiResourceType.PAGE, "PLAN-CATALOG.CREATE", true),
         new("system.admins", "system.admins.create", "ایجاد مدیر",
             "/system/admins/create", UiResourceType.PAGE, "ADMINS.CREATE", false),
         new("system.admins", "system.admins.roles", "نقش‌های مدیر",
