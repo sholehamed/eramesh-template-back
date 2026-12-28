@@ -261,6 +261,24 @@ public sealed partial class ProviderContractTests
                 [receipt.TenantId], [receipt.TenantId], receipt.TenantId);
             await using (var memberDb = new IdentityDbContext(options.Options, memberScope))
             {
+                var profileHttp = new DefaultHttpContext();
+                var profile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
+                    await TenantWorkspace.GetMyProfile(memberScope, memberDb, profileHttp, default)).Value!;
+                Assert.Equal("no-store", profileHttp.Response.Headers.CacheControl.ToString());
+                Assert.Equal(ordinaryMember.Id, profile.Id);
+                Assert.Equal(receipt.TenantId, profile.TenantId);
+                Assert.True(profile.CanEdit);
+                var edit = new TenantSelfProfileWriter.UpdateRequest("Edited", "Member", profile.Version);
+                var updated = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
+                    await TenantWorkspace.UpdateMyProfile(memberScope, memberDb, new DefaultHttpContext(), edit, default)).Value!;
+                Assert.Equal("Edited", updated.FirstName);
+                Assert.Equal(profile.UserName, updated.UserName);
+                Assert.NotEqual(profile.Version, updated.Version);
+                Assert.Equal(409, Status(await TenantWorkspace.UpdateMyProfile(
+                    memberScope, memberDb, new DefaultHttpContext(), edit, default)));
+                Assert.Equal(400, Status(await TenantWorkspace.UpdateMyProfile(
+                    memberScope, memberDb, new DefaultHttpContext(), edit with { FirstName = "" }, default)));
+                Assert.Equal("synthetic-only", (await memberDb.Users.AsNoTracking().SingleAsync(x => x.Id == ordinaryMember.Id)).PasswordHash);
                 Assert.Equal(403, Status(await TenantWorkspace.GetSubscriptionShadow(
                     memberScope, memberDb, new DefaultHttpContext(), default)));
                 Assert.Equal(403, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
@@ -272,6 +290,21 @@ public sealed partial class ProviderContractTests
                 Assert.Equal(403, Status(await TenantWorkspace.GetMyPlanOrderHistory(
                     memberScope, memberDb, new DefaultHttpContext(), 1, 10, default)));
             }
+
+            var foreignProfileScope = new TenantContext();
+            foreignProfileScope.InitializeTenant(ordinaryMember.Id, receipt.TenantId,
+                [secondReceipt.TenantId], [secondReceipt.TenantId], secondReceipt.TenantId);
+            await using (var foreignProfileDb = new IdentityDbContext(options.Options, foreignProfileScope))
+            {
+                Assert.Equal(403, Status(await TenantWorkspace.GetMyProfile(
+                    foreignProfileScope, foreignProfileDb, new DefaultHttpContext(), default)));
+            }
+            await using var readOnlyProfileDb = new IdentityDbContext(options.Options, readOnly);
+            var ownerReadOnlyProfile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantSelfProfileWriter.Profile>>(
+                await TenantWorkspace.GetMyProfile(readOnly, readOnlyProfileDb, new DefaultHttpContext(), default)).Value!;
+            Assert.False(ownerReadOnlyProfile.CanEdit);
+            Assert.Equal(403, Status(await TenantWorkspace.UpdateMyProfile(
+                readOnly, readOnlyProfileDb, new DefaultHttpContext(), new("A", "B", ownerReadOnlyProfile.Version), default)));
 
             // Two different keys for the same fresh tenant: serializable
             // predicate reads allow at most one pending order. A conflicting
