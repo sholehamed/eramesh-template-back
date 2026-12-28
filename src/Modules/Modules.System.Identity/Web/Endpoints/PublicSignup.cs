@@ -46,13 +46,27 @@ public static partial class PublicSignup
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex ValidSlug();
 
-    private static async Task<IResult> Register(
+    private static Task<IResult> Register(
         SignupRequest input,
         IdentityDbContext db,
         ITenantContext tenantContext,
         IPasswordHasher<User> passwordHasher,
         CaptchaService captcha,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        RegisterAsync(input, db, tenantContext, passwordHasher, captcha,
+            ModuleResourceContracts.Current(), [], ct);
+
+    // Explicit, server-owned manifest parameters mirror PublicPlans.ReadCardsAsync.
+    // They never enter the HTTP request model or come from the client.
+    public static async Task<IResult> RegisterAsync(
+        SignupRequest input,
+        IdentityDbContext db,
+        ITenantContext tenantContext,
+        IPasswordHasher<User> passwordHasher,
+        CaptchaService captcha,
+        IReadOnlyCollection<ResourceContract> resourceContracts,
+        IReadOnlyCollection<CapabilityContract> capabilityContracts,
+        CancellationToken ct = default)
     {
         var errors = Validate(input);
         if (errors.Count != 0) return Results.ValidationProblem(errors);
@@ -60,7 +74,7 @@ public static partial class PublicSignup
         // Signup is intent only, but the selected plan must be currently published
         // and have the requested IRR offer. Old product codes have no exemption.
         var cards = await PublicPlans.ReadCardsAsync(
-            db, ModuleResourceContracts.Current(), [],
+            db, resourceContracts, capabilityContracts,
             DateTime.UtcNow,
             Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
         if (!IsAdvertisedOffer(cards, input.PlanKey, input.BillingCycle))
@@ -192,15 +206,8 @@ public static partial class PublicSignup
             return Results.Conflict(new { code = "signup_conflict", message = "آدرس فضای کاری تکراری است. آدرس دیگری انتخاب کنید." });
         }
 
-        return Results.Ok(new
-        {
-            tenantId = tenant.Id,
-            ownerUserId = user.Id,
-            mainBranchId = mainBranch.Id,
-            slug = tenant.Slug,
-            accountUsername = user.UserName,
-            planStatus = "pending_activation"
-        });
+        return Results.Ok(new SignupReceipt(tenant.Id, user.Id, mainBranch.Id,
+            tenant.Slug, user.UserName, "pending_activation"));
     }
 
     private static string? NullIfBlank(string? input) =>
@@ -273,6 +280,9 @@ public static partial class PublicSignup
         Require("captchaCode", r.CaptchaCode, 10);
         return errors;
     }
+
+    public sealed record SignupReceipt(Guid TenantId, Guid OwnerUserId, Guid MainBranchId,
+        string Slug, string AccountUsername, string PlanStatus);
 
     public sealed record SignupRequest(
         string? PlanKey, string? BillingCycle, string? PromoCode,
