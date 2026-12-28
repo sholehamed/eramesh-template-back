@@ -76,6 +76,8 @@ public static class TenantWorkspace
             .RequireAuthorization().Produces<TenantMemberProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/members/{{id:guid}}/profile", UpdateMemberProfile)
             .RequireAuthorization().Produces<TenantMemberProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/members/{{id:guid}}/state", ChangeMemberState)
+            .RequireAuthorization().Produces<TenantMemberStateWriter.StateResult>().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/members/audit", GetMemberAudit)
             .RequireAuthorization().WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/members", CreatePendingMember)
@@ -462,6 +464,8 @@ public static class TenantWorkspace
             // New name-maintenance ACTION must reflect the complete live writer gate.
             if (definition.Key == TenantWorkspacePermissionCatalog.MembersUpdate)
                 allowed = allowed && await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.MembersChangeState)
+                allowed = allowed && await TenantMemberStateWriter.CanWriteAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }
@@ -518,6 +522,7 @@ public static class TenantWorkspace
                 current, db, TenantWorkspacePermissionCatalog.RolesChangeState, ct),
             canAssignMemberRoles = await TenantMemberRoleAssignmentWriter.CanManageAsync(
                 current, db, ct),
+            canChangeMemberState = await TenantMemberStateWriter.CanWriteAsync(current, db, ct),
             canUpdateMembers = await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct),
             canCreateMembers = await TenantPendingMemberWriter.CanCreateAsync(current, db, ct),
             canInviteMembers = await TenantMemberInvitationWriter.CanInviteAsync(current, db, ct),
@@ -538,6 +543,8 @@ public static class TenantWorkspace
     {
         public bool CanUpdate { get; init; }
         public string LifecycleStatus { get; init; } = "inactive_unknown";
+        public bool CanChangeState { get; init; }
+        public byte[]? StateVersion { get; init; }
     }
     public sealed record WorkspaceRoleDto(
         Guid Id, string Name, string? Description, bool IsActive, bool IsOwner, string Version)
@@ -567,6 +574,7 @@ public static class TenantWorkspace
         var query = db.Users.AsNoTracking()
             .Where(u => u.TenantId == tenantId && u.UserType == UserType.Tenant);
         var canUpdate = await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
+        var canChangeState = await TenantMemberStateWriter.CanWriteAsync(current, db, ct);
         var eligible = TenantMemberProfileWriter.Eligible(db, tenantId, current.UserId!.Value);
         var totalCount = await query.CountAsync(ct);
         var rows = await query.OrderBy(u => u.UserName).ThenBy(u => u.Id)
@@ -574,18 +582,51 @@ public static class TenantWorkspace
             .Take(DirectoryPageSize + 1)
             .Select(u => new WorkspaceMemberDto(
                 u.Id, u.UserName, u.Email, u.FirstName, u.LastName, u.IsActive)
-                { CanUpdate = canUpdate && eligible.Any(e => e.Id == u.Id) })
+                {
+                    CanUpdate = canUpdate && eligible.Any(e => e.Id == u.Id),
+                    StateVersion = canChangeState && eligible.Any(e => e.Id == u.Id) &&
+                        !string.IsNullOrWhiteSpace(u.PasswordHash) && !string.IsNullOrWhiteSpace(u.SecurityStamp)
+                        ? u.RowVersion : null
+                })
             .ToListAsync(ct);
         var slice = rows.Take(DirectoryPageSize).ToArray();
         var inactive = await TenantMemberLifecycleSql.ReadInactiveStatesAsync(db, tenantId,
             slice.Where(row => !row.IsActive).Select(row => row.Id).ToArray(), ct);
-        var classified = slice.Select(row => row with
-        { LifecycleStatus = row.IsActive ? "active" : inactive[row.Id] }).ToArray();
+        var classified = slice.Select(row =>
+        {
+            var state = row.IsActive ? "active" : inactive[row.Id];
+            var canChange = row.StateVersion is { Length: 8 } &&
+                (row.IsActive || state == TenantMemberLifecycleSql.PreviouslyActivated);
+            return row with { LifecycleStatus = state, CanChangeState = canChange,
+                StateVersion = canChange ? row.StateVersion : null };
+        }).ToArray();
         return Results.Ok(new DirectoryPage<WorkspaceMemberDto>(
             classified, page, rows.Count > DirectoryPageSize)
             { TotalCount = totalCount });
     }
 
+
+    public static async Task<IResult> ChangeMemberState(ITenantContext current, IdentityDbContext db,
+        HttpContext http, Guid id, TenantMemberStateWriter.StateRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var result = await TenantMemberStateWriter.ChangeAsync(current, db, id, request, ct);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (TenantMemberProfileValidationException e)
+        { return Results.Problem(statusCode: 400, title: "Invalid member state request", detail: e.Message); }
+        catch (TenantMemberProfileConflictException)
+        { return Results.Problem(statusCode: 409, title: "Member changed; reload before saving"); }
+        catch (DbUpdateException)
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Concurrent member change"); }
+    }
 
     public static async Task<IResult> GetMemberProfile(ITenantContext current, IdentityDbContext db,
         HttpContext http, Guid id, CancellationToken ct)
