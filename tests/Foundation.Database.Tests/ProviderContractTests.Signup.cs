@@ -280,6 +280,105 @@ public sealed partial class ProviderContractTests
                 .AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
             Assert.False(await setup.TenantModules.IgnoreQueryFilters()
                 .AnyAsync(x => x.TenantId == receipt.TenantId || x.TenantId == secondReceipt.TenantId));
+
+            // Issue a one-use, version-pinned 100% coupon. The same real
+            // provider and production tenant-write guard are used for redemption.
+            var coupons = new SystemCouponCatalogService(setup);
+            var definition = new SystemCouponCatalogService.IssueCoupon(
+                "Launch", "Percentage", 100m, version.Id,
+                now.AddMinutes(-1), now.AddDays(1), 1, 1);
+            Assert.False((await coupons.IssueAsync(definition with { Value = 101m }, default)).Ok);
+            Assert.False((await coupons.IssueAsync(definition with { PlanVersionId = Guid.NewGuid() }, default)).Ok);
+            var issued = await coupons.IssueAsync(definition, default);
+            Assert.True(issued.Ok, issued.Code);
+            var coupon = Assert.IsType<SystemCouponCatalogService.CouponView>(issued.Coupon);
+            Assert.NotNull(issued.SecretCode);
+            Assert.Equal(24, issued.SecretCode!.Length);
+            var stored = await setup.CatalogDiscountCoupons.AsNoTracking().SingleAsync(x => x.Id == coupon.Id);
+            Assert.Equal(CatalogCouponRules.Fingerprint(issued.SecretCode), stored.CodeHash);
+            Assert.NotEqual(issued.SecretCode, stored.CodeHash);
+            Assert.Equal(0, Assert.Single(await coupons.ListAsync(default)).SettledUses);
+
+            async Task<PublicSignup.SignupReceipt> RegisterAdditional(string suffix, string mobile)
+            {
+                return Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<PublicSignup.SignupReceipt>>(
+                    await Register(input with
+                    {
+                        Tenant = input.Tenant! with { Slug = "signup-" + suffix },
+                        Owner = input.Owner! with { Mobile = mobile, Email = suffix + "@example.test" }
+                    }, fixture)).Value!;
+            }
+            var third = await RegisterAdditional("third", "09123456781");
+            var fourth = await RegisterAdditional("fourth", "09123456782");
+            var couponRequest = orderRequest with
+            {
+                CouponCode = issued.SecretCode,
+                IdempotencyKey = "signup-launch-coupon-001"
+            };
+            async Task<TenantPlanCheckoutService.OrderResult> Redeem(
+                PublicSignup.SignupReceipt customer, TenantPlanCheckoutService.CreateOrder request)
+            {
+                var current = new TenantContext();
+                current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
+                    [customer.TenantId], [customer.TenantId], customer.TenantId);
+                var trusted = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+                var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                    .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
+                await using var db = new IdentityDbContext(scoped.Options, current);
+                return await new TenantPlanCheckoutService(db, fixture)
+                    .CreatePendingAsync(customer.TenantId, request, now, default);
+            }
+
+            var disabled = await coupons.IssueAsync(definition with { Title = "Disabled" }, default);
+            Assert.True(disabled.Ok, disabled.Code);
+            Assert.True(await coupons.DisableAsync(disabled.Coupon!.Id, default));
+            Assert.Equal("coupon_invalid_or_expired", (await Redeem(third,
+                couponRequest with { CouponCode = disabled.SecretCode }))?.Code);
+
+            var expired = await coupons.IssueAsync(definition with
+            {
+                Title = "Expired", StartsAtUtc = now.AddDays(-2), EndsAtUtc = now.AddDays(-1)
+            }, default);
+            Assert.True(expired.Ok, expired.Code);
+            Assert.Equal("coupon_invalid_or_expired", (await Redeem(third,
+                couponRequest with { CouponCode = expired.SecretCode }))?.Code);
+
+            if (setup.Database.IsNpgsql())
+            {
+                var partial = await coupons.IssueAsync(definition with { Title = "Partial", Value = 50m }, default);
+                Assert.True(partial.Ok, partial.Code);
+                Assert.Equal("coupon_external_settlement_unavailable", (await Redeem(third,
+                    couponRequest with { CouponCode = partial.SecretCode }))?.Code);
+            }
+
+            var competing = await Task.WhenAll(Redeem(third, couponRequest), Redeem(fourth, couponRequest));
+            var winner = Assert.Single(competing.Where(x => x.Ok));
+            var rejected = Assert.Single(competing.Where(x => !x.Ok));
+            Assert.Contains(rejected.Code, new[] { "order_concurrent_retry", "coupon_usage_exhausted" });
+            Assert.Equal("zero_total_settled_and_activated", winner.Code);
+            Assert.NotNull(winner.SubscriptionId);
+            Assert.Equal("Settled", winner.Order!.Status);
+            Assert.Equal("ZeroTotalCoupon", winner.Order.SettlementKind);
+            Assert.Equal(12000m, winner.Order.DiscountAmount);
+            Assert.Equal(0m, winner.Order.NetAmount);
+            var winnerTenant = winner.Order.TenantId == third.TenantId ? third : fourth;
+            var loserTenant = winner.Order.TenantId == third.TenantId ? fourth : third;
+            Assert.Equal("existing_order", (await Redeem(winnerTenant, couponRequest))?.Code);
+            Assert.Equal("coupon_usage_exhausted", (await Redeem(loserTenant, couponRequest))?.Code);
+            var redeemed = Assert.Single(await setup.CatalogCouponRedemptions.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().Where(x => x.CouponId == coupon.Id).ToArrayAsync());
+            Assert.Equal(winner.Order.Id, redeemed.OrderId);
+            Assert.Equal(winner.Order.TenantId, redeemed.TenantId);
+            var subscription = Assert.Single(await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().Where(x => x.TenantId == third.TenantId || x.TenantId == fourth.TenantId).ToArrayAsync());
+            Assert.Equal(winner.SubscriptionId, subscription.Id);
+            Assert.Equal(winner.Order.Id, subscription.SourceOrderId);
+            Assert.Equal("Active", subscription.Status);
+            Assert.InRange(Math.Abs((subscription.EndsAtUtc - now.AddMonths(1)).Ticks), 0L, TimeSpan.TicksPerMillisecond);
+            Assert.Equal(1, (await coupons.ListAsync(default)).Single(x => x.Id == coupon.Id).SettledUses);
+            Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
+                x.TenantId == third.TenantId || x.TenantId == fourth.TenantId));
+
         }
         finally
         {
