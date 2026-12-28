@@ -18,6 +18,7 @@ public sealed class TenantMemberCreateConflictException(string message) : Except
 /// <summary>
 /// FR-13B-1: create a local, NON-LOGIN Tenant staff record. No invitation is
 /// issued, no password is disclosed and no UserRole/group/permission is added.
+/// The separate registered branch allocation capability may provision the sole main branch.
 /// A separate, reviewed activation flow is required before the account can log in.
 /// </summary>
 public static class TenantPendingMemberWriter
@@ -27,7 +28,7 @@ public static class TenantPendingMemberWriter
 
     public sealed record MemberView(
         Guid Id, string UserName, string? Email, string? FirstName,
-        string? LastName, bool IsActive);
+        string? LastName, bool IsActive, Guid? AutoAssignedBranchId = null);
 
     private static readonly Regex SafeUserName = new(
         @"\A[a-zA-Z0-9][a-zA-Z0-9._+\-]{2,99}\z",
@@ -103,6 +104,22 @@ public static class TenantPendingMemberWriter
             email, email?.ToUpperInvariant(), firstName, lastName);
     }
 
+    // Only the just-created inactive ordinary member is eligible. No existing
+    // member, revoked membership, or ambiguous/legacy branch set is repaired here.
+    private static async Task<Guid?> AllocateDefaultBranchAsync(ITenantContext current,
+        IdentityDbContext db, Guid tenantId, Guid actor, Guid newMemberId, CancellationToken ct)
+    {
+        var branches = await db.Branches.AsNoTracking().Where(b => b.TenantId == tenantId)
+            .Select(b => new { b.Id, b.IsMain }).Take(2).ToListAsync(ct);
+        if (branches.Count != 1 || !branches[0].IsMain ||
+            !await TenantBranchMemberWriter.CanWriteAsync(current, db, ct))
+            return null;
+
+        var branchId = branches[0].Id;
+        await TenantMemberLifecycleSql.AllocateNewMemberBranchAsync(db, tenantId, actor, newMemberId, branchId, ct);
+        return branchId;
+    }
+
     public sealed record CreateWithInitialPasswordResult(
         MemberView Member, string TemporaryPassword, DateTime ExpiresAtUtc);
 
@@ -158,6 +175,7 @@ public static class TenantPendingMemberWriter
                 Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)));
             db.Users.Add(member);
             await db.SaveChangesAsync(ct);
+            var autoAssignedBranchId = await AllocateDefaultBranchAsync(current, db, tenantId, actor, member.Id, ct);
 
             var temporaryPassword = TenantFirstLoginWriter.GenerateTemporaryPassword();
             var hash = hasher.HashPassword(member, temporaryPassword);
@@ -169,7 +187,7 @@ public static class TenantPendingMemberWriter
             await tx.CommitAsync(ct);
             return new CreateWithInitialPasswordResult(
                 new MemberView(member.Id, member.UserName, member.Email,
-                    member.FirstName, member.LastName, member.IsActive),
+                    member.FirstName, member.LastName, member.IsActive, autoAssignedBranchId),
                 temporaryPassword, expiry);
         });
     }
@@ -227,6 +245,7 @@ public static class TenantPendingMemberWriter
             member.PasswordHash = hasher.HashPassword(member, unknownPassword);
             db.Users.Add(member);
             await db.SaveChangesAsync(ct);
+            var autoAssignedBranchId = await AllocateDefaultBranchAsync(current, db, tenantId, actor, member.Id, ct);
 
             // Independent, append-only SQL ledger. If the audit insert fails,
             // rollback also removes the new User.
@@ -234,7 +253,7 @@ public static class TenantPendingMemberWriter
             await tx.CommitAsync(ct);
 
             return new MemberView(member.Id, member.UserName, member.Email,
-                member.FirstName, member.LastName, member.IsActive);
+                member.FirstName, member.LastName, member.IsActive, autoAssignedBranchId);
         });
     }
 }

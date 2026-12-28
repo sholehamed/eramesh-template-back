@@ -1669,13 +1669,42 @@ public sealed class ProviderContractTests
             setup.UserPermissions.Remove(businessDeny);
             await setup.SaveChangesAsync();
 
+            setup.Branches.Add(new Branch { TenantId = other.Id, Name = "Foreign main", City = "City", Address = "Address", IsMain = true });
+            await setup.SaveChangesAsync();
             var input = new TenantPendingMemberWriter.CreateRequest("invite.staff", "staff@example.test", "Invite", "Staff");
             var member = await TenantPendingMemberWriter.CreateAsync(current, db, hasher, input);
             Assert.False(member.IsActive);
+            Assert.Null(member.AutoAssignedBranchId);
+            Assert.False(await db.BranchMemberships.AnyAsync(x => x.UserId == member.Id));
+            var sole = new Branch { TenantId = own.Id, Name = "Main", City = "City", Address = "Address", IsMain = true };
+            setup.Branches.Add(sole);
+            await setup.SaveChangesAsync();
+            var beforeVersion = (await db.Branches.AsNoTracking().SingleAsync(b => b.Id == sole.Id)).RowVersion!;
             await Assert.ThrowsAsync<TenantMemberCreateConflictException>(() =>
                 TenantPendingMemberWriter.CreateAsync(current, db, hasher, input with { UserName = "INVITE.STAFF" }));
             var noEmail = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
                 new("no.email", null, "No", "Email"));
+            Assert.Equal(sole.Id, noEmail.AutoAssignedBranchId);
+            var allocation = await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.UserId == noEmail.Id);
+            Assert.Equal(own.Id, allocation.TenantId);
+            Assert.Equal(sole.Id, allocation.BranchId);
+            Assert.Equal(owner.Id, allocation.CreatedBy);
+            Assert.True(allocation.IsAssigned);
+            var afterVersion = (await db.Branches.AsNoTracking().SingleAsync(b => b.Id == sole.Id)).RowVersion!;
+            Assert.False(beforeVersion.SequenceEqual(afterVersion));
+            Assert.False(await db.BranchMemberships.AnyAsync(x => x.UserId == owner.Id || x.UserId == foreign.Id));
+
+            var branchPermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.BranchesAssignMembers);
+            var branchDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = branchPermission.Id, IsGranted = false };
+            setup.UserPermissions.Add(branchDeny);
+            await setup.SaveChangesAsync();
+            var deniedAllocation = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
+                new("branch.denied", null, "Branch", "Denied"));
+            Assert.Null(deniedAllocation.AutoAssignedBranchId);
+            Assert.False(await db.BranchMemberships.AnyAsync(x => x.UserId == deniedAllocation.Id));
+            setup.UserPermissions.Remove(branchDeny);
+            await setup.SaveChangesAsync();
+
             var profileHttp = new DefaultHttpContext();
             var profile = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantMemberProfileWriter.Profile>>(
                 await TenantWorkspace.GetMemberProfile(current, db, profileHttp, noEmail.Id, default)).Value!;
@@ -1864,9 +1893,15 @@ public sealed class ProviderContractTests
             Assert.Single(stateActions, x => x == "suspended");
             Assert.Single(stateActions, x => x == "reactivated");
 
+            // A second branch never grants either branch to newly created staff.
+            setup.Branches.Add(new Branch { TenantId = own.Id, Name = "Secondary", City = "City", Address = "Address", IsMain = false });
+            await setup.SaveChangesAsync();
             // A changed registered recipient invalidates a submitted invitation.
             var changedMember = await TenantPendingMemberWriter.CreateAsync(current, db, hasher,
                 new("changed.staff", "before@example.test", "Changed", "Staff"));
+            Assert.Null(changedMember.AutoAssignedBranchId);
+            Assert.False(await db.BranchMemberships.AnyAsync(x => x.UserId == changedMember.Id));
+            Assert.True((await db.BranchMemberships.AsNoTracking().SingleAsync(x => x.Id == allocation.Id)).IsAssigned);
             var changedSender = new InvitationFixtureSender();
             await TenantMemberInvitationWriter.InviteAsync(current, db, changedSender, changedMember.Id);
             var changed = await setup.Users.SingleAsync(x => x.Id == changedMember.Id);
@@ -1969,6 +2004,9 @@ public sealed class ProviderContractTests
                 await TenantWorkspace.CreateMemberWithInitialPassword(current, db, insecureHttp,
                     enabledConfig, hasher, blockedInput, default)).StatusCode);
             Assert.False(await db.Users.AnyAsync(x => x.NormalizedUserName == "BLOCKED.TEMP"));
+            var sole = new Branch { TenantId = own.Id, Name = "Main", City = "City", Address = "Address", IsMain = true };
+            setup.Branches.Add(sole);
+            await setup.SaveChangesAsync();
             var member = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantPendingMemberWriter.CreateWithInitialPasswordResult>>(
                 await TenantWorkspace.CreateMemberWithInitialPassword(current, db, secureHttp,
                     enabledConfig, hasher, new("temp.staff", null, "Temp", "Staff"), default)).Value!;
@@ -1976,6 +2014,8 @@ public sealed class ProviderContractTests
             Assert.Equal("no-cache", secureHttp.Response.Headers.Pragma.ToString());
             Assert.False(member.Member.IsActive);
             Assert.Null(member.Member.Email);
+            Assert.Equal(sole.Id, member.Member.AutoAssignedBranchId);
+            Assert.True(await db.BranchMemberships.AnyAsync(x => x.UserId == member.Member.Id && x.BranchId == sole.Id && x.IsAssigned));
             Assert.True(TenantFirstLoginWriter.LooksLikeIssuedPassword(member.TemporaryPassword));
             Assert.True(member.ExpiresAtUtc > DateTime.UtcNow);
             await Assert.ThrowsAsync<FirstLoginTargetException>(() =>
@@ -2136,11 +2176,13 @@ public sealed class ProviderContractTests
                 Assert.Equal(0, await connection.QuerySingleAsync<int>(
                     $"SELECT CAST(COUNT(*) AS int) FROM {table} WHERE {Q("TargetUserId")}=@target AND {Q("UsedAtUtc")} IS NOT NULL",
                     new { target = rollback.Member.Id }));
+            var allocationCount = await db.BranchMemberships.CountAsync();
             await using var failedCreation = new IdentityDbContext(scopedOptions.Options, current);
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
                 TenantPendingMemberWriter.CreateWithInitialPasswordAsync(current, failedCreation, hasher,
                     new("failed.temp", null, "Failed", "Staff")));
             Assert.False(await setup.Users.AsNoTracking().AnyAsync(u => u.NormalizedUserName == "FAILED.TEMP"));
+            Assert.Equal(allocationCount, await db.BranchMemberships.CountAsync());
         }
         finally
         {

@@ -38,6 +38,65 @@ internal static partial class TenantMemberLifecycleSql
         ProviderDbCommand.AddParameter(cmd, key, DbType.Binary, value, 32);
     }
 
+    // Called only by the authorized pending-member writers immediately after
+    // inserting a new user, in their serializable transaction. The database
+    // predicates also prohibit cross-tenant, active, role-bearing or previously
+    // allocated targets and ambiguous branch sets. This is not a generic grant API.
+    internal static async Task AllocateNewMemberBranchAsync(IdentityDbContext db, Guid tenantId,
+        Guid actor, Guid targetId, Guid branchId, CancellationToken ct)
+    {
+        await using var insert = Command(db,
+            """
+            INSERT INTO [dbo].[BranchMemberships]
+                ([Id],[TenantId],[UserId],[BranchId],[IsAssigned],[CreatedBy],[CreatedAt],[CreatedByIp])
+            SELECT @id,@tenant,u.[Id],b.[Id],1,@actor,SYSUTCDATETIME(),u.[CreatedByIp]
+            FROM [dbo].[Users] u CROSS JOIN [dbo].[Branches] b
+            WHERE u.[Id]=@target AND u.[TenantId]=@tenant AND u.[UserType]=2 AND u.[IsActive]=0
+                AND b.[Id]=@branch AND b.[TenantId]=@tenant AND b.[IsMain]=1
+                AND NOT EXISTS (SELECT 1 FROM [dbo].[Branches] o WHERE o.[TenantId]=@tenant AND o.[Id]<>@branch)
+                AND NOT EXISTS (SELECT 1 FROM [dbo].[UserRoles] r WHERE r.[TenantId]=@tenant AND r.[UserId]=@target)
+                AND NOT EXISTS (SELECT 1 FROM [dbo].[BranchMemberships] m WHERE m.[TenantId]=@tenant AND m.[UserId]=@target)
+            """,
+            """
+            INSERT INTO "BranchMemberships"
+                ("Id","TenantId","UserId","BranchId","IsAssigned","CreatedBy","CreatedAt","CreatedByIp")
+            SELECT @id,@tenant,u."Id",b."Id",TRUE,@actor,clock_timestamp(),u."CreatedByIp"
+            FROM "Users" u CROSS JOIN "Branches" b
+            WHERE u."Id"=@target AND u."TenantId"=@tenant AND u."UserType"=2 AND NOT u."IsActive"
+                AND b."Id"=@branch AND b."TenantId"=@tenant AND b."IsMain"
+                AND NOT EXISTS (SELECT 1 FROM "Branches" o WHERE o."TenantId"=@tenant AND o."Id"<>@branch)
+                AND NOT EXISTS (SELECT 1 FROM "UserRoles" r WHERE r."TenantId"=@tenant AND r."UserId"=@target)
+                AND NOT EXISTS (SELECT 1 FROM "BranchMemberships" m WHERE m."TenantId"=@tenant AND m."UserId"=@target)
+            """);
+        Id(insert, "@id", Guid.CreateVersion7());
+        Id(insert, "@tenant", tenantId);
+        Id(insert, "@actor", actor);
+        Id(insert, "@target", targetId);
+        Id(insert, "@branch", branchId);
+        if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(insert, ct) != 1)
+            throw new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException("Default branch allocation changed.");
+
+        // Membership edits share the branch aggregate version. Invalidate
+        // earlier allocation previews, including previews preceding onboarding.
+        await using var touch = Command(db,
+            """
+            UPDATE [dbo].[Branches] SET [LastModifiedBy]=@actor,[LastModifiedAt]=SYSUTCDATETIME(),
+                [LastModifiedByIp]=(SELECT [CreatedByIp] FROM [dbo].[Users] WHERE [Id]=@target AND [TenantId]=@tenant)
+            WHERE [Id]=@branch AND [TenantId]=@tenant AND [IsMain]=1
+            """,
+            """
+            UPDATE "Branches" SET "LastModifiedBy"=@actor,"LastModifiedAt"=clock_timestamp(),
+                "LastModifiedByIp"=(SELECT "CreatedByIp" FROM "Users" WHERE "Id"=@target AND "TenantId"=@tenant)
+            WHERE "Id"=@branch AND "TenantId"=@tenant AND "IsMain"
+            """);
+        Id(touch, "@tenant", tenantId);
+        Id(touch, "@actor", actor);
+        Id(touch, "@target", targetId);
+        Id(touch, "@branch", branchId);
+        if (await SourceOwnedSqlTrace.ExecuteNonQueryAsync(touch, ct) != 1)
+            throw new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException("Default branch version changed.");
+    }
+
     public static async Task RevokeOutstandingAsync(IdentityDbContext db, Guid tenantId, Guid targetId,
         DateTime now, CancellationToken ct)
     {
