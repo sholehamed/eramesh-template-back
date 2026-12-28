@@ -10,15 +10,18 @@ using Modules.System.Identity.Web.Endpoints;
 namespace Modules.System.Identity.Web.Util;
 
 /// <summary>
-/// Prepaid fixed IRR value. Not a coupon or a balance. No HTTP issuance or
-/// redemption route is exposed until the order settlement integration ships.
+/// Prepaid fixed IRR value. Not a coupon or a balance.
+/// Only live authorized system administrators can issue or disable codes.
 /// </summary>
 public sealed class SystemPaymentCodeCatalogService(IdentityDbContext db, ITenantContext actor, TrustedTenantWriteScope writes)
 {
     public sealed record IssuePaymentCode(string Title, decimal Amount, DateTime StartsAtUtc, DateTime EndsAtUtc);
     public sealed record PaymentCodeView(Guid Id, string Title, decimal Amount, string Currency,
         DateTime StartsAtUtc, DateTime EndsAtUtc, bool IsActive, Guid? RedeemedOrderId, DateTime? RedeemedAtUtc);
-    public sealed record IssueResult(bool Ok, string Code, PaymentCodeView? PaymentCode = null, string? SecretCode = null);
+    public sealed record IssueResult(bool Ok, string Code, PaymentCodeView? PaymentCode = null, string? SecretCode = null)
+    {
+        public override string ToString() => $"IssueResult {{ Ok = {Ok}, Code = {Code}, SecretCode = [REDACTED] }}";
+    }
     public sealed record ListResult(bool Ok, IReadOnlyList<PaymentCodeView> Items);
     public sealed record DisableResult(bool Ok, string Code);
 

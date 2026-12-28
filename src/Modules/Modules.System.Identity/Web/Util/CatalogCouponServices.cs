@@ -105,7 +105,10 @@ public sealed class SystemCouponCatalogService(IdentityDbContext db)
         Guid? PlanVersionId, DateTime StartsAtUtc, DateTime EndsAtUtc,
         int MaxUses, int MaxUsesPerTenant, int SettledUses, bool IsActive);
     public sealed record IssuedCoupon(bool Ok, string Code, CouponView? Coupon = null,
-        string? SecretCode = null);
+        string? SecretCode = null)
+    {
+        public override string ToString() => $"IssuedCoupon {{ Ok = {Ok}, Code = {Code}, SecretCode = [REDACTED] }}";
+    }
 
     public async Task<IReadOnlyList<CouponView>> ListAsync(CancellationToken ct)
     {

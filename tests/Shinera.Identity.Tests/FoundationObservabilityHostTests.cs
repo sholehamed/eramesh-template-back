@@ -85,6 +85,12 @@ public sealed class FoundationObservabilityHostTests
         Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/connect/authorize"));
         Assert.False(FoundationTelemetryPrivacy.CanTracePath("/bff/auth/logout"));
         Assert.True(FoundationTelemetryPrivacy.CanTracePath("/api/tenant/workspace/members"));
+        Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/system/PlanCatalog/coupons"));
+        Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/system/plancatalog/payment-codes/123/disable"));
+        Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/system/PlanCatalog/orders/123/confirm-external"));
+        Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/tenant/workspace/subscription/orders"));
+        Assert.False(FoundationTelemetryPrivacy.CanTracePath("/api/tenant/workspace/subscription/orders/123/redeem-payment-code"));
+        Assert.True(FoundationTelemetryPrivacy.CanTracePath("/api/system/PlanCatalog"));
         Assert.Equal("OTHER", FoundationTelemetryPrivacy.NormalizeMethod("FANCY_METHOD"));
     }
 

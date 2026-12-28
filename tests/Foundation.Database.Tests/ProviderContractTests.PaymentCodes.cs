@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Modules.System.Identity.Web.Endpoints;
 using Infrastructure.Shared.Persistence;
 using Infrastructure.Shared.Persistence.Interceptors;
 using Modules.System.Identity.Domain.Entities;
@@ -51,13 +54,18 @@ public sealed partial class ProviderContractTests
                 now.AddMinutes(-1), now.AddDays(1));
             Assert.Equal("payment_code_forbidden", (await service.IssueAsync(input, now, default)).Code);
             Assert.False((await service.ListAsync(default)).Ok);
+            var http = new DefaultHttpContext();
+            Assert.IsType<ForbidHttpResult>(await PlanCatalog.IssuePaymentCode(actor, db, http, writes, input, default));
+            Assert.IsType<ForbidHttpResult>(await PlanCatalog.ListPaymentCodes(actor, db, http, writes, default));
+            Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
 
             setup.RolePermissions.Add(new RolePermission(master.Id, role.Id, permission.Id));
             await setup.SaveChangesAsync();
             Assert.Equal("invalid_payment_code_fields", (await service.IssueAsync(input with { Amount = 0m }, now, default)).Code);
             Assert.Equal("invalid_payment_code_fields", (await service.IssueAsync(input with { Amount = 1.5m }, now, default)).Code);
             Assert.Equal("invalid_payment_code_fields", (await service.IssueAsync(input with { EndsAtUtc = now.AddDays(-1) }, now, default)).Code);
-            var first = await service.IssueAsync(input, now, default);
+            var first = Assert.IsType<Ok<SystemPaymentCodeCatalogService.IssueResult>>(
+                await PlanCatalog.IssuePaymentCode(actor, db, http, writes, input, default)).Value!;
             var second = await service.IssueAsync(input, now, default);
             Assert.True(first.Ok, first.Code);
             Assert.True(second.Ok, second.Code);
@@ -79,14 +87,19 @@ public sealed partial class ProviderContractTests
             var list = await service.ListAsync(default);
             Assert.True(list.Ok);
             Assert.Equal(2, list.Items.Count);
-            var listJson = System.Text.Json.JsonSerializer.Serialize(list);
+            var listResponse = Assert.IsType<Ok<IReadOnlyList<SystemPaymentCodeCatalogService.PaymentCodeView>>>(
+                await PlanCatalog.ListPaymentCodes(actor, db, http, writes, default));
+            Assert.Equal(2, listResponse.Value!.Count);
+            Assert.DoesNotContain(first.SecretCode, first.ToString());
+            var listJson = System.Text.Json.JsonSerializer.Serialize(listResponse.Value);
             Assert.DoesNotContain(first.SecretCode, listJson);
             Assert.DoesNotContain(hash, listJson);
             Assert.Empty(await setup.CatalogDiscountCoupons.ToArrayAsync());
             Assert.Empty(await setup.TenantPlanOrders.IgnoreQueryFilters().ToArrayAsync());
             Assert.Empty(await setup.TenantSubscriptions.IgnoreQueryFilters().ToArrayAsync());
 
-            Assert.True((await service.DisableAsync(stored.Id, default)).Ok);
+            Assert.True(Assert.IsType<Ok<SystemPaymentCodeCatalogService.DisableResult>>(
+                await PlanCatalog.DisablePaymentCode(actor, db, http, writes, stored.Id, default)).Value!.Ok);
             Assert.Equal("payment_code_already_disabled", (await service.DisableAsync(stored.Id, default)).Code);
             Assert.False((await service.ListAsync(default)).Items.Single(x => x.Id == stored.Id).IsActive);
 
