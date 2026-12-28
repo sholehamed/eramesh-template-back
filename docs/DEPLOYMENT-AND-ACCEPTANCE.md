@@ -94,3 +94,23 @@ Reviewer / approval:
 Status: NOT RUN | FAILED | PASSED.
 
 All deployments remain proposed until real credentials/resource access and owner-approved targets are available. This document does not create resources, publish images or connect an account.
+
+
+### Identity cryptography (deployed environments)
+
+Outside Development, the Identity module now requires an explicit protected persistent key ring and three distinct, currently valid RSA private keys, at least 2048 bits. Development retains local certificate/key defaults. These are **not** the TLS certificates managed by the reverse proxy. Supply protected PFX files through read-only secret mounts, and a separate writable persistent volume for the key ring. Use a unique application name per product and environment; replicas of the same installation must share the same ring, name and protection certificate. Never mount another product's or environment's keys.
+
+| Runtime environment variable | Example / role |
+| --- | --- |
+| `Identity__Certificates__SigningPath` | `/run/identity-secrets/signing.pfx` (DigitalSignature) |
+| `Identity__Certificates__SigningPassword` | Secret; password of signing PFX |
+| `Identity__Certificates__EncryptionPath` | `/run/identity-secrets/encryption.pfx` (KeyEncipherment) |
+| `Identity__Certificates__EncryptionPassword` | Secret; password of encryption PFX |
+| `Identity__DataProtection__CertificatePath` | `/run/identity-secrets/key-protection.pfx` (KeyEncipherment) |
+| `Identity__DataProtection__CertificatePassword` | Secret; password of protection PFX |
+| `Identity__DataProtection__KeyRingPath` | `/var/lib/foundation/keyring` (pre-created writable persistent volume) |
+| `Identity__DataProtection__ApplicationName` | Stable, unique installation identifier, e.g. `example-product-production` |
+
+The container runs as a non-root user; provision ownership/permissions for the runtime UID, limit key ring and PFX access to that identity and authorized operators, and back up the ring and matching credentials using protected storage. Pass passwords as runtime-only secrets, never build arguments, repository files or logs. A local absolute directory passing startup validation is **not proof** of an actual persistent mount. Verify persistence after container replacement and independent replicas; keep the volume and credentials on rollback. Use a clean or previously protected compatible ring: the new protection configuration does not retroactively encrypt historical plaintext keys. Key/certificate rollover needs a separately reviewed overlap/recovery procedure; do not overwrite/delete an active key ring or rotate credentials blindly. Certificate expiry monitoring and live deployment acceptance remain open.
+
+References: [ASP.NET Core Data Protection configuration](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/configuration/overview), [OpenIddict signing and encryption credentials](https://documentation.openiddict.com/configuration/encryption-and-signing-credentials).
