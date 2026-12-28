@@ -32,6 +32,7 @@ namespace Modules.System.Identity
         public static IServiceCollection AddIdentityModule(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment,
             string? postgreSqlMigrationsAssembly = null)
         {
+            var configureCredentials = services.AddIdentityCryptography(configuration, environment);
             services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
             services.AddRateLimiter(options =>
             {
@@ -169,7 +170,7 @@ namespace Modules.System.Identity
             services.AddScoped<ApiResourceSyncService, ApiResourceSyncService>();
             services.AddScoped<FeatureRegistrySyncService>();
             var assembly = Assembly.GetExecutingAssembly();
-            services.AddCustomCqrs<AppMappingProfile>(assembly); services.AddDataProtection();
+            services.AddCustomCqrs<AppMappingProfile>(assembly);
             services.AddScoped<CaptchaService>();
             services.AddSingleton<ITenantInvitationSender, SmtpTenantInvitationSender>();
             services.AddScoped<RefreshGrantValidator>();
@@ -238,8 +239,7 @@ namespace Modules.System.Identity
                     options.SetAccessTokenLifetime(TimeSpan.FromMinutes(30));
                     options.SetRefreshTokenLifetime(TimeSpan.FromDays(30));
 
-                    options.AddDevelopmentEncryptionCertificate()
-                           .AddDevelopmentSigningCertificate();
+                    configureCredentials(options);
 
                     var aspNetCoreOptions = options.UseAspNetCore()
                            .EnableTokenEndpointPassthrough()
