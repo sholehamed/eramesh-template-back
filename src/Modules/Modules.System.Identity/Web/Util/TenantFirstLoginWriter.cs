@@ -101,7 +101,7 @@ public static class TenantFirstLoginWriter
         var target = await db.Users.SingleOrDefaultAsync(x =>
             x.Id == memberId && x.TenantId == tenantId &&
             x.UserType == UserType.Tenant && !x.IsActive, ct);
-        if (target is null ||
+        if (target is null || !await TenantMemberLifecycleSql.IsPendingAsync(db, tenantId, memberId, ct) ||
             await db.UserRoles.IgnoreQueryFilters(["tenant"]).AsNoTracking().AnyAsync(ur =>
                 ur.TenantId == tenantId && ur.UserId == memberId &&
                 ur.Role.TenantId == tenantId &&
@@ -227,7 +227,8 @@ public static class TenantFirstLoginWriter
                 var user = tenant == Guid.Empty ? null : await db.Users.SingleOrDefaultAsync(u =>
                     u.TenantId == tenant && u.UserType == UserType.Tenant &&
                     u.NormalizedUserName == normalizedName && !u.IsActive, ct);
-                if (user is null) return (StartResult?)null;
+                if (user is null || !await TenantMemberLifecycleSql.IsPendingAsync(db, tenant, user.Id, ct))
+                    return (StartResult?)null;
 
                 var row = await TenantMemberLifecycleSql.LockCurrentCredentialAsync(db, tenant, user.Id, ct);
                 var now = DateTime.UtcNow;
@@ -295,7 +296,8 @@ public static class TenantFirstLoginWriter
                 var user = await db.Users.SingleOrDefaultAsync(u =>
                     u.Id == ch.TargetUserId && u.TenantId == ch.TenantId &&
                     u.UserType == UserType.Tenant && !u.IsActive, ct);
-                if (user is null || await db.UserRoles.IgnoreQueryFilters(["tenant"])
+                if (user is null || !await TenantMemberLifecycleSql.IsPendingAsync(db, ch.TenantId, user.Id, ct) ||
+                    await db.UserRoles.IgnoreQueryFilters(["tenant"])
                     .AsNoTracking().AnyAsync(ur => ur.TenantId == ch.TenantId &&
                         ur.UserId == user.Id && ur.Role.TenantId == ch.TenantId &&
                         ur.Role.NormalizedName == "OWNER" && ur.Role.Scope != RoleScope.System, ct))
