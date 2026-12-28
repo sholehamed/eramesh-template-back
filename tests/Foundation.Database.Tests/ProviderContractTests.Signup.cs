@@ -315,7 +315,7 @@ public sealed partial class ProviderContractTests
                 CouponCode = issued.SecretCode,
                 IdempotencyKey = "signup-launch-coupon-001"
             };
-            async Task<TenantPlanCheckoutService.OrderResult?> Redeem(
+            async Task<TenantPlanCheckoutService.OrderResult> Redeem(
                 PublicSignup.SignupReceipt customer, TenantPlanCheckoutService.CreateOrder request)
             {
                 var current = new TenantContext();
@@ -325,14 +325,8 @@ public sealed partial class ProviderContractTests
                 var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
                     .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
                 await using var db = new IdentityDbContext(scoped.Options, current);
-                try
-                {
-                    return await new TenantPlanCheckoutService(db, fixture)
-                        .CreatePendingAsync(customer.TenantId, request, now, default);
-                }
-                catch (DbUpdateException) { return null; }
-                catch (Npgsql.PostgresException e) when (e.SqlState is "40001" or "40P01") { return null; }
-                catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is 1205 or 3960) { return null; }
+                return await new TenantPlanCheckoutService(db, fixture)
+                    .CreatePendingAsync(customer.TenantId, request, now, default);
             }
 
             var disabled = await coupons.IssueAsync(definition with { Title = "Disabled" }, default);
@@ -358,7 +352,9 @@ public sealed partial class ProviderContractTests
             }
 
             var competing = await Task.WhenAll(Redeem(third, couponRequest), Redeem(fourth, couponRequest));
-            var winner = Assert.Single(competing.Where(x => x?.Ok == true))!;
+            var winner = Assert.Single(competing.Where(x => x.Ok));
+            var rejected = Assert.Single(competing.Where(x => !x.Ok));
+            Assert.Contains(rejected.Code, new[] { "order_concurrent_retry", "coupon_usage_exhausted" });
             Assert.Equal("zero_total_settled_and_activated", winner.Code);
             Assert.NotNull(winner.SubscriptionId);
             Assert.Equal("Settled", winner.Order!.Status);

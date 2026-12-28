@@ -44,6 +44,32 @@ public sealed class TenantPlanCheckoutService(
     public async Task<OrderResult> CreatePendingAsync(
         Guid tenantId, CreateOrder request, DateTime nowUtc, CancellationToken ct)
     {
+        try
+        {
+            return await CreatePendingCoreAsync(tenantId, request, nowUtc, ct);
+        }
+        catch (Exception ex) when (IsCheckoutConflict(ex))
+        {
+            // EF Core's non-retrying provider strategy can wrap a deadlock
+            // in InvalidOperationException. Only known concurrency failures
+            // are eligible for a reconciled retry; other failures propagate.
+            db.ChangeTracker.Clear();
+            return new(false, "order_concurrent_retry");
+        }
+    }
+
+    private static bool IsCheckoutConflict(Exception error) => error switch
+    {
+        Microsoft.Data.SqlClient.SqlException sql => sql.Number is 1205 or 3960 or 2601 or 2627,
+        Npgsql.PostgresException pg => pg.SqlState is "40001" or "40P01" or "23505",
+        DbUpdateException { InnerException: { } inner } => IsCheckoutConflict(inner),
+        InvalidOperationException { InnerException: { } inner } => IsCheckoutConflict(inner),
+        _ => false
+    };
+
+    private async Task<OrderResult> CreatePendingCoreAsync(
+        Guid tenantId, CreateOrder request, DateTime nowUtc, CancellationToken ct)
+    {
         if (tenantId == Guid.Empty || request is null ||
             request.PlanVersionId == Guid.Empty ||
             (request.CouponCode is not null &&
