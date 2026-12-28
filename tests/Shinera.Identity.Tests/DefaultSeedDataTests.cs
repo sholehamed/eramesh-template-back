@@ -67,7 +67,7 @@ public sealed class DefaultSeedDataTests
             x => x.Route == "/system/feature-registry" &&
                  x.ReadPermission == "FEATURE-REGISTRY.READ");
 
-        Assert.Equal(22, TenantWorkspacePermissionCatalog.Definitions.Count);
+        Assert.Equal(24, TenantWorkspacePermissionCatalog.Definitions.Count);
         Assert.Contains(TenantWorkspacePermissionCatalog.Definitions, x => x.Key == TenantWorkspacePermissionCatalog.BranchesAssignMembers);
         var mainChange = Assert.Single(TenantWorkspacePermissionCatalog.Definitions,
             x => x.Key == TenantWorkspacePermissionCatalog.BranchesChangeMain);
@@ -79,13 +79,14 @@ public sealed class DefaultSeedDataTests
         Assert.Equal("/dashboard/members", update.Route);
         Assert.Equal("tenant.workspace.members.update", update.UiKey);
         var routes = TenantWorkspaceNavigationService.RoutePermissions;
-        Assert.Equal(6, routes.Count);
+        Assert.Equal(7, routes.Count);
         Assert.Equal(TenantWorkspacePermissionCatalog.MembersRead,
             routes["/dashboard/members"]);
         Assert.Equal(TenantWorkspacePermissionCatalog.RolesRead,
             routes["/dashboard/roles"]);
         Assert.Equal(TenantWorkspacePermissionCatalog.GroupsRead,
             routes["/dashboard/groups"]);
+        Assert.Equal(TenantWorkspacePermissionCatalog.SubscriptionRead, routes["/dashboard/subscription"]);
         Assert.Null(routes["/dashboard"]);
         Assert.Null(routes["/dashboard/business"]);
         Assert.Null(routes["/dashboard/branches"]);

@@ -190,22 +190,22 @@ public static class TenantWorkspace
     /// FR-17C-1 tenant-local shadow entitlement status. This is read-only
     /// visibility, never permission enforcement or commercial activation.
     /// </summary>
-    private static async Task<IResult> GetMyPlanOrders(
+    public static async Task<IResult> GetMyPlanOrders(
         ITenantContext current, IdentityDbContext db, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await CanCheckoutAsync(current, db, ct)) return DeniedAfterAuthentication();
+        if (!await CanReadOrdersAsync(current, db, ct)) return DeniedAfterAuthentication();
         var tenantId = current.ActiveTenantId!.Value;
         return Results.Ok(await new TenantPlanCheckoutService(db)
             .ListForTenantAsync(tenantId, ct));
     }
 
-    private static async Task<IResult> CreateMyPlanOrder(
+    public static async Task<IResult> CreateMyPlanOrder(
         ITenantContext current, IdentityDbContext db, HttpContext http,
         TenantPlanCheckoutService.CreateOrder request, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await CanCheckoutAsync(current, db, ct)) return DeniedAfterAuthentication();
+        if (!await CanCreateOrderAsync(current, db, ct)) return DeniedAfterAuthentication();
         try
         {
             var result = await new TenantPlanCheckoutService(db)
@@ -225,6 +225,29 @@ public static class TenantWorkspace
             return Results.Conflict(new { code = "order_concurrent_retry" });
         }
     }
+
+    internal static async Task<bool> CanReadOrdersAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct)
+    {
+        if (!await CanCheckoutAsync(current, db, ct)) return false;
+        var registered = await db.Permissions.AsNoTracking().CountAsync(p =>
+            p.Code == TenantWorkspacePermissionCatalog.SubscriptionRead && p.IsActive &&
+            p.Resource != null && p.Resource.IsActive && p.Resource.Code == TenantPermissionCatalogSync.ResourceCode &&
+            p.Resource.Module != null && p.Resource.Module.IsActive &&
+            p.Resource.Module.Code == TenantPermissionCatalogSync.ModuleCode &&
+            db.PermissionUiResources.Count(l => l.PermissionId == p.Id) == 1 &&
+            db.PermissionUiResources.Any(l => l.PermissionId == p.Id && l.UiResource != null &&
+                l.UiResource.IsActive && l.UiResource.ResourceId == p.ResourceId &&
+                l.UiResource.Key == "tenant.workspace.subscription" &&
+                l.UiResource.Type == UiResourceType.PAGE && l.UiResource.Description == "/dashboard/subscription"), ct);
+        return registered == 1 && await TenantWorkspacePermissionEvaluator.AllowsAsync(
+            current, db, TenantWorkspacePermissionCatalog.SubscriptionRead, ct);
+    }
+
+    private static async Task<bool> CanCreateOrderAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct) =>
+        await CanReadOrdersAsync(current, db, ct) &&
+        await TenantWorkspacePermissionEvaluator.CanManageRegisteredOwnerActionAsync(
+            current, db, TenantWorkspacePermissionCatalog.SubscriptionOrder,
+            "tenant.workspace.subscription.order", ct, TenantWorkspacePermissionCatalog.SubscriptionRead);
 
     private static async Task<bool> CanCheckoutAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
@@ -734,6 +757,10 @@ public static class TenantWorkspace
                 allowed = allowed && await TenantMainBranchWriter.CanWriteAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.BranchesAssignMembers)
                 allowed = allowed && await TenantBranchMemberWriter.CanWriteAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.SubscriptionRead)
+                allowed = allowed && await CanReadOrdersAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.SubscriptionOrder)
+                allowed = allowed && await CanCreateOrderAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }

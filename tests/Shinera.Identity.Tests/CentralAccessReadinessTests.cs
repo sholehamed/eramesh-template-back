@@ -8,7 +8,7 @@ public sealed class CentralAccessReadinessTests
     private static readonly string[] Routes =
     [
         "/dashboard", "/dashboard/business", "/dashboard/branches",
-        "/dashboard/members", "/dashboard/roles", "/dashboard/groups"
+        "/dashboard/members", "/dashboard/roles", "/dashboard/groups", "/dashboard/subscription"
     ];
 
     [Fact]
@@ -19,7 +19,7 @@ public sealed class CentralAccessReadinessTests
         { Fingerprint = new string('A', 64) };
         var tenant = new TenantCatalogPreview(new string('B', 64),
             true, false, [new TenantCatalogChange("Permission", "TENANT.MEMBERS.READ", "Present")]);
-        var nav = new CentralTenantNavigationReadiness.Report(true, 6, 6,
+        var nav = new CentralTenantNavigationReadiness.Report(true, 7, 7,
             Routes.Select(r => new CentralTenantNavigationReadiness.RouteStatus(
                 r, null, "ready", [])).ToArray(), [], 0);
         var endpoint = new SystemEndpointRegistryIntegrity.Report(true, 1, 1,

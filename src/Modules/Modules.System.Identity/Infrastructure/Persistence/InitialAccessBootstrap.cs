@@ -107,6 +107,7 @@ public static class InitialAccessBootstrap
                     "/dashboard/members" => "اعضا",
                     "/dashboard/roles" => "نقش‌ها",
                     "/dashboard/groups" => "گروه‌ها",
+                    "/dashboard/subscription" => "اشتراک و سفارش‌ها",
                     _ => throw new InvalidOperationException("Unknown Tenant route.")
                 },
                 Icon = "dashboard",

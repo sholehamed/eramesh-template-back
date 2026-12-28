@@ -177,6 +177,15 @@ public sealed partial class ProviderContractTests
             Guid orderId;
             await using (var orderDb = new IdentityDbContext(orderOptions.Options, tenantScope))
             {
+                var http = new DefaultHttpContext();
+                var allowed = await TenantWorkspace.GetMyPlanOrders(tenantScope, orderDb, http, default);
+                Assert.Equal(200, Status(allowed));
+                Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
+                // HTTP production manifest still has no product module.
+                // A real owner clears the PAGE/ACTION gates but cannot buy an
+                // unregistered plan, even when its ID exists in the DB.
+                Assert.Equal(409, Status(await TenantWorkspace.CreateMyPlanOrder(
+                    tenantScope, orderDb, new DefaultHttpContext(), orderRequest, default)));
                 var strict = new TenantPlanCheckoutService(orderDb);
                 Assert.False((await strict.CreatePendingAsync(receipt.TenantId,
                     orderRequest, now, default)).Ok);
@@ -223,6 +232,17 @@ public sealed partial class ProviderContractTests
                 var checkout = new TenantPlanCheckoutService(other, fixture);
                 Assert.Empty(await checkout.ListForTenantAsync(secondReceipt.TenantId, default));
                 Assert.Empty(await checkout.ListForTenantAsync(receipt.TenantId, default));
+            }
+
+            var readOnly = new TenantContext();
+            readOnly.InitializeTenant(receipt.OwnerUserId, receipt.TenantId,
+                [receipt.TenantId], [], receipt.TenantId);
+            await using (var readOnlyDb = new IdentityDbContext(options.Options, readOnly))
+            {
+                Assert.Equal(403, Status(await TenantWorkspace.GetMyPlanOrders(
+                    readOnly, readOnlyDb, new DefaultHttpContext(), default)));
+                Assert.Equal(403, Status(await TenantWorkspace.CreateMyPlanOrder(
+                    readOnly, readOnlyDb, new DefaultHttpContext(), orderRequest, default)));
             }
 
             // Two different keys for the same fresh tenant: serializable

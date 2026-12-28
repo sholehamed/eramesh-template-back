@@ -25,7 +25,8 @@ public static class TenantWorkspaceNavigationService
             ["/dashboard/branches"] = null,
             ["/dashboard/members"] = TenantWorkspacePermissionCatalog.MembersRead,
             ["/dashboard/roles"] = TenantWorkspacePermissionCatalog.RolesRead,
-            ["/dashboard/groups"] = TenantWorkspacePermissionCatalog.GroupsRead
+            ["/dashboard/groups"] = TenantWorkspacePermissionCatalog.GroupsRead,
+            ["/dashboard/subscription"] = TenantWorkspacePermissionCatalog.SubscriptionRead
         };
 
     public static IReadOnlyDictionary<string, string?> RoutePermissions => KnownRoutes;
@@ -55,6 +56,11 @@ public static class TenantWorkspaceNavigationService
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in KnownRoutes)
         {
+            if (entry.Value == TenantWorkspacePermissionCatalog.SubscriptionRead)
+            {
+                if (await TenantWorkspace.CanReadOrdersAsync(current, db, ct)) allowed.Add(entry.Key);
+                continue;
+            }
             if (entry.Value is null ||
                 await TenantWorkspacePermissionEvaluator.AllowsAsync(
                     current, db, entry.Value, ct))
