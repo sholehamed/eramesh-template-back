@@ -277,6 +277,9 @@ public sealed class OpenIddictAuthorizationHttpTests
                         OpenIddictConstants.Scopes.OfflineAccess);
                     options.AddDevelopmentEncryptionCertificate()
                         .AddDevelopmentSigningCertificate();
+                    // Match production's signed, readable access JWT format.
+                    // Authorization codes and refresh tokens remain encrypted.
+                    options.DisableAccessTokenEncryption();
                     options.UseAspNetCore()
                         .EnableAuthorizationEndpointPassthrough()
                         .EnableTokenEndpointPassthrough();
