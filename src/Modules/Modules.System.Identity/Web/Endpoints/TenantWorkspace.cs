@@ -55,6 +55,9 @@ public static class TenantWorkspace
             .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me", UpdateMyProfile)
             .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me/password", ChangeMyPassword)
+            .RequireAuthorization().RequireRateLimiting("tenant-self-password")
+            .Produces(StatusCodes.Status204NoContent).WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", GetBusinessProfile)
             .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", UpdateBusinessProfile)
@@ -990,6 +993,26 @@ public static class TenantWorkspace
         http.Response.Headers.CacheControl = "no-store";
         var profile = await TenantSelfProfileWriter.ReadAsync(current, db, ct);
         return profile is null ? DeniedAfterAuthentication() : Results.Ok(profile);
+    }
+
+    public static async Task<IResult> ChangeMyPassword(ITenantContext current, IdentityDbContext db,
+        IPasswordHasher<User> hasher, HttpContext http, TenantSelfProfileWriter.ChangePasswordRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.Pragma = "no-cache";
+        try
+        {
+            var result = await TenantSelfProfileWriter.ChangePasswordAsync(current, db, hasher, request, ct);
+            return result switch
+            {
+                TenantSelfProfileWriter.PasswordChangeStatus.Changed => Results.NoContent(),
+                TenantSelfProfileWriter.PasswordChangeStatus.Invalid => Results.BadRequest(new { code = "invalid_password_change" }),
+                _ => DeniedAfterAuthentication()
+            };
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (Exception ex) when (TenantFirstLoginWriter.IsSerializationAbort(ex))
+        { return Results.Conflict(new { code = "concurrent_password_change" }); }
     }
 
     public static async Task<IResult> UpdateMyProfile(ITenantContext current, IdentityDbContext db,

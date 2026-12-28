@@ -37,7 +37,8 @@ public sealed class FoundationTelemetryPrivacy : BaseProcessor<Activity>
             && !IsAtOrBelow(path, "/api/system/PlanCatalog/coupons")
             && !IsAtOrBelow(path, "/api/system/PlanCatalog/payment-codes")
             && !IsAtOrBelow(path, "/api/system/PlanCatalog/orders")
-            && !IsAtOrBelow(path, "/api/tenant/workspace/subscription/orders");
+            && !IsAtOrBelow(path, "/api/tenant/workspace/subscription/orders")
+            && !IsAtOrBelow(path, "/api/tenant/workspace/profile/me/password");
     }
 
     private static bool IsAtOrBelow(string path, string prefix) =>
