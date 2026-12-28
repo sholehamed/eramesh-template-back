@@ -26,7 +26,7 @@ using Modules.System.Identity.Migrations.PostgreSql;
 namespace Foundation.Database.Tests;
 
 /// <summary>Same relational assertions on two real providers. Synthetic database only; never use production.</summary>
-public sealed class ProviderContractTests
+public sealed partial class ProviderContractTests
 {
     private sealed class OperationalBranchProbe : Domain.Shared.Common.IMustHaveTenant, Domain.Shared.Common.IMustHaveBranch
     {
