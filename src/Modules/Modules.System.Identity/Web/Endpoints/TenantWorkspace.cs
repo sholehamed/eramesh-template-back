@@ -53,6 +53,12 @@ public static class TenantWorkspace
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
             .WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches/{{id:guid}}", GetBranch)
+            .RequireAuthorization()
+            .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound)
+            .WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", CreateBranch)
             .RequireAuthorization()
             .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
@@ -65,6 +71,7 @@ public static class TenantWorkspace
             .Produces<WorkspaceBranchDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
+            .Produces(StatusCodes.Status409Conflict)
             .ProducesValidationProblem()
             .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/ui-access/me", GetCurrentUiAccess)
@@ -312,7 +319,10 @@ public static class TenantWorkspace
 
     /// <summary>Read-only owned branch summary; no tenant ID is accepted from the client.</summary>
     public sealed record WorkspaceBranchDto(
-        Guid Id, string Name, string City, string Address, string? Phone, bool IsMain);
+        Guid Id, string Name, string City, string Address, string? Phone, bool IsMain)
+    {
+        public string? Version { get; init; }
+    }
 
     public static async Task<IResult> GetBranches(
         ITenantContext current,
@@ -342,10 +352,24 @@ public static class TenantWorkspace
     }
 
 
-    // FR-10A: Limited, owner-only branch writes. Tenant/owner identity is resolved
+    public static async Task<IResult> GetBranch(
+        ITenantContext current, IdentityDbContext db, HttpContext http,
+        Guid id, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!await CanManageBranchesAsync(current, db, ct)) return DeniedAfterAuthentication();
+        if (id == Guid.Empty) return Results.NotFound();
+        var tenantId = current.ActiveTenantId!.Value;
+        var branch = await db.Branches.AsNoTracking()
+            .SingleOrDefaultAsync(b => b.Id == id && b.TenantId == tenantId, ct);
+        return branch is null ? Results.NotFound() : Results.Ok(BranchDto(branch));
+    }
+
+    // FR-10A: Limited branch writes. Tenant/actor identity is resolved
     // server-side and the explicit writable scope is required on every mutation.
     // Main-branch designation, deletion and reassignment are NOT supported.
-    public sealed record BranchWriteRequest(string? Name, string? City, string? Address, string? Phone);
+    public sealed record BranchWriteRequest(string? Name, string? City, string? Address, string? Phone,
+        string? ExpectedVersion = null);
 
     private static async Task<bool> CanManageBranchesAsync(
         ITenantContext current, IdentityDbContext db, CancellationToken ct)
@@ -376,7 +400,10 @@ public static class TenantWorkspace
     }
 
     private static WorkspaceBranchDto BranchDto(Branch branch) =>
-        new(branch.Id, branch.Name, branch.City, branch.Address, branch.Phone, branch.IsMain);
+        new(branch.Id, branch.Name, branch.City, branch.Address, branch.Phone, branch.IsMain)
+        {
+            Version = branch.RowVersion is { Length: 8 } ? Convert.ToBase64String(branch.RowVersion) : null
+        };
 
     private static void ApplyBranchFields(Branch branch, BranchWriteRequest request)
     {
@@ -424,9 +451,32 @@ public static class TenantWorkspace
 
         var errors = ValidateBranch(request);
         if (errors.Count > 0) return Results.ValidationProblem(errors);
+        var expected = new byte[8];
+        var version = request.ExpectedVersion;
+        if (version is not { Length: 12 } ||
+            !Convert.TryFromBase64String(version, expected, out var written) || written != 8 ||
+            Convert.ToBase64String(expected) != version)
+            return Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["expectedVersion"] = ["نسخه معتبر شعبه الزامی است."]
+            });
+
+        if (branch.RowVersion is not { Length: 8 } || !branch.RowVersion.SequenceEqual(expected))
+            return Results.Conflict(new { code = "branch_version_conflict" });
+
         ApplyBranchFields(branch, request);
-        // TenantId and IsMain never change even when editing the Main branch.
-        await db.SaveChangesAsync(ct);
+        // Even a no-op edit must perform the concurrency check at the database.
+        // TenantId and IsMain never change; EF checks the original RowVersion.
+        db.Entry(branch).Property(b => b.Name).IsModified = true;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.Entry(branch).State = EntityState.Detached;
+            return Results.Conflict(new { code = "branch_version_conflict" });
+        }
         return Results.Ok(BranchDto(branch));
     }
 
