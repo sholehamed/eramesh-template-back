@@ -84,6 +84,7 @@ public static class TenantMemberInvitationWriter
         // path until a genuine recipient is recorded. This check occurs
         // both before and WITHIN the SQL issuance transaction.
         if (target is null || string.IsNullOrWhiteSpace(target.Email) ||
+            !await TenantMemberLifecycleSql.IsPendingAsync(db, tenantId, memberId, ct) ||
             await db.UserRoles.AsNoTracking().AnyAsync(ur =>
                 ur.TenantId == tenantId && ur.UserId == memberId &&
                 ur.Role.TenantId == tenantId &&
@@ -246,7 +247,7 @@ public static class TenantMemberInvitationWriter
             var user = await db.Users.SingleOrDefaultAsync(u =>
                 u.Id == invite.TargetUserId && u.TenantId == invite.TenantId &&
                 u.UserType == UserType.Tenant && !u.IsActive && !u.EmailConfirmed, ct);
-            if (user is null ||
+            if (user is null || !await TenantMemberLifecycleSql.IsPendingAsync(db, invite.TenantId, user.Id, ct) ||
                 await db.UserRoles.IgnoreQueryFilters(["tenant"]).AsNoTracking().AnyAsync(ur =>
                     ur.TenantId == invite.TenantId && ur.UserId == user.Id &&
                     ur.Role.TenantId == invite.TenantId &&
