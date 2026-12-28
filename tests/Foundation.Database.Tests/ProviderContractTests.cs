@@ -1690,7 +1690,8 @@ public sealed class ProviderContractTests
             Assert.Equal(sole.Id, allocation.BranchId);
             Assert.Equal(owner.Id, allocation.CreatedBy);
             Assert.True(allocation.IsAssigned);
-            Assert.False(beforeVersion.SequenceEqual((await db.Branches.AsNoTracking().SingleAsync(b => b.Id == sole.Id)).RowVersion!));
+            var afterVersion = (await db.Branches.AsNoTracking().SingleAsync(b => b.Id == sole.Id)).RowVersion!;
+            Assert.False(beforeVersion.SequenceEqual(afterVersion));
             Assert.False(await db.BranchMemberships.AnyAsync(x => x.UserId == owner.Id || x.UserId == foreign.Id));
 
             var branchPermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.BranchesAssignMembers);
