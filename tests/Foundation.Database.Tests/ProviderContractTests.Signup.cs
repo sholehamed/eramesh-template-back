@@ -410,8 +410,9 @@ public sealed partial class ProviderContractTests
 
             await using (var unauthorizedDb = new IdentityDbContext(systemOptions.Options, systemActor))
             {
-                Assert.Equal(403, Status(await PlanCatalog.AttestExternalReceipt(systemActor, unauthorizedDb,
-                    new DefaultHttpContext(), systemWrites, paid.Order.Id, proof, default)));
+                Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(
+                    await PlanCatalog.AttestExternalReceipt(systemActor, unauthorizedDb,
+                        new DefaultHttpContext(), systemWrites, paid.Order.Id, proof, default));
                 Assert.Equal("settlement_scope_required", (await new TenantPlanCheckoutService(unauthorizedDb, fixture)
                     .AttestExternalSettlementAsync(paid.Order.Id, admin.Id, proof, now, default)).Code);
                 var unscopedOrder = await unauthorizedDb.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
