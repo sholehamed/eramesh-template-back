@@ -38,6 +38,7 @@ public sealed class DatabaseConfigurationTests
         Assert.Equal(DatabaseProvider.PostgreSql, database.Provider);
         Assert.Throws<NotSupportedException>(database.EnsureApplicationSupported);
         Assert.Throws<InvalidOperationException>(() => database.GetSqlServerConnectionString());
+        Assert.Equal("sample", new NpgsqlConnectionStringBuilder(database.GetPostgreSqlConnectionString()).Database);
         using var connection = Assert.IsType<NpgsqlConnection>(database.CreateConnection());
         var parsed = new NpgsqlConnectionStringBuilder(connection.ConnectionString);
         Assert.Equal("postgres", parsed.Host);
@@ -76,6 +77,7 @@ public sealed class DatabaseConfigurationTests
         var settings = DatabaseConfiguration.Read(Config(("Database:Provider", "SqlServer"),
             ("ConnectionStrings:Application", "Server=sample;Database=product;User ID=fixture;Password=fixture;Encrypt=True;TrustServerCertificate=False"),
             ("DataBaseServer", "ignored-legacy")));
+        Assert.Throws<InvalidOperationException>(() => settings.GetPostgreSqlConnectionString());
         using var connection = Assert.IsType<SqlConnection>(settings.CreateConnection());
         var options = new DbContextOptionsBuilder<ProbeContext>();
         settings.ConfigureContext(options, "Probe", typeof(ProbeContext));

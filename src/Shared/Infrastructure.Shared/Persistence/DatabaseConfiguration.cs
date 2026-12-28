@@ -121,6 +121,10 @@ public sealed class DatabaseConfiguration
         ? _connectionString
         : throw new InvalidOperationException("SQL Server storage cannot use a PostgreSQL connection.");
 
+    public string GetPostgreSqlConnectionString() => Provider == DatabaseProvider.PostgreSql
+        ? _connectionString
+        : throw new InvalidOperationException("PostgreSQL storage cannot use a SQL Server connection.");
+
     public void ConfigureContext(DbContextOptionsBuilder options, string appName, Type contextType,
         string? postgreSqlMigrationsAssembly = null)
     {

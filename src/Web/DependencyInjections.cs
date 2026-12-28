@@ -6,6 +6,8 @@ using Modules.System.Bff;
 using Server.Bff;
 using Modules.System.Observability;
 using Modules.System.Identity;
+using Modules.System.Identity.Migrations.PostgreSql;
+using Modules.System.FileStorage.Migrations.PostgreSql;
 using Scalar.AspNetCore;
 using Scalar.ClientGeneration;
 
@@ -30,8 +32,10 @@ namespace Server
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
             builder.Services.AddOpenApi();
             builder.Services.AddAntiforgery();
-            builder.Services.AddMediaStorage(builder.Configuration);
-            builder.Services.AddIdentityModule(builder.Configuration, builder.Environment);
+            builder.Services.AddMediaStorage(builder.Configuration,
+                typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+            builder.Services.AddIdentityModule(builder.Configuration, builder.Environment,
+                typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
             if (builder.Configuration.GetValue<bool>("Identity:Bff:Enabled") &&
                 builder.Configuration.GetValue<bool>("Identity:Bff:SqlServer:Enabled"))
             {

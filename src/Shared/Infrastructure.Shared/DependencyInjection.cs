@@ -12,10 +12,14 @@ namespace Infrastructure.Shared
     {
         public static void AddBaseInfrastructureServices<TDbContext>(this IServiceCollection services,
             IConfiguration configuration, string appName,
-            Action<IServiceProvider, DbContextOptionsBuilder>? configureOptions = null) where TDbContext : DbContext
+            Action<IServiceProvider, DbContextOptionsBuilder>? configureOptions = null,
+            string? postgreSqlMigrationsAssembly = null) where TDbContext : DbContext
         {
             var database = DatabaseConfiguration.Read(configuration);
-            database.EnsureApplicationSupported();
+            // The composition root supplies the provider-specific module assembly.
+            // Legacy callers without a PostgreSQL migration assembly remain fail-closed.
+            if (string.IsNullOrWhiteSpace(postgreSqlMigrationsAssembly))
+                database.EnsureApplicationSupported();
 
             services.AddScoped<ISaveChangesInterceptor, AuditableEntityInterceptor>();
             services.AddScoped<ISaveChangesInterceptor, DispatchDomainEventsInterceptor>();
@@ -25,7 +29,7 @@ namespace Infrastructure.Shared
                 // FR-18D1: source-owned optional EF query telemetry. Registered
                 // by the Host module; no dependency on the Observability project.
                 options.AddInterceptors(sp.GetServices<IDbCommandInterceptor>());
-                database.ConfigureContext(options, appName, typeof(TDbContext));
+                database.ConfigureContext(options, appName, typeof(TDbContext), postgreSqlMigrationsAssembly);
                 configureOptions?.Invoke(sp, options);
             });
 
