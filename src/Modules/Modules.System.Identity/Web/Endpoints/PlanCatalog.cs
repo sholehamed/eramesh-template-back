@@ -1,3 +1,5 @@
+using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
@@ -68,9 +70,8 @@ public sealed class PlanCatalog : EndpointGroupBase
                 ur.Role.IsActive, ct);
     }
 
-    // Payment attestation is financially privileged: unlike general
-    // catalog edit, this route ALWAYS enforces the live central permission,
-    // even before the broader optional granular endpoint rollout is enabled.
+    // Catalog authoring, read and settlement always enforce the live central
+    // permission, even before optional granular endpoint rollout is enabled.
     private static async Task<bool> CanPerformBillingAsync(
         ITenantContext actor, IdentityDbContext db, string permissionCode,
         CancellationToken ct)
@@ -190,12 +191,12 @@ public sealed class PlanCatalog : EndpointGroupBase
         return Results.Ok(await new SystemPlanCatalogAdminService(db).CommercialModulesAsync(ct));
     }
 
-    private static async Task<IResult> Create(
+    public static async Task<IResult> Create(
         ITenantContext actor, IdentityDbContext db, HttpContext http,
         SystemPlanCatalogAdminService.NewPlan input, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.CREATE", ct)) return Results.Forbid();
         try
         {
             var result = await new SystemPlanCatalogAdminService(db).CreateAsync(input, ct);
@@ -207,14 +208,22 @@ public sealed class PlanCatalog : EndpointGroupBase
         {
             return Results.Conflict(new { code = "catalog_changed_retry" });
         }
+        catch (PostgresException ex) when (ex.SqlState is "23505" or "40001" or "40P01")
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 or 1205 or 3960)
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
     }
 
-    private static async Task<IResult> NewRevision(
+    public static async Task<IResult> NewRevision(
         ITenantContext actor, IdentityDbContext db, HttpContext http,
         Guid planId, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.CREATE", ct)) return Results.Forbid();
         try
         {
             var result = await new SystemPlanCatalogAdminService(db).CreateRevisionAsync(planId, ct);
@@ -224,14 +233,22 @@ public sealed class PlanCatalog : EndpointGroupBase
         {
             return Results.Conflict(new { code = "catalog_changed_retry" });
         }
+        catch (PostgresException ex) when (ex.SqlState is "23505" or "40001" or "40P01")
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 or 1205 or 3960)
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
     }
 
-    private static async Task<IResult> SaveDraft(
+    public static async Task<IResult> SaveDraft(
         ITenantContext actor, IdentityDbContext db, HttpContext http, Guid versionId,
         SystemPlanCatalogAdminService.DraftInput input, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.UPDATE", ct)) return Results.Forbid();
         try
         {
             var result = await new SystemPlanCatalogAdminService(db)
@@ -239,6 +256,14 @@ public sealed class PlanCatalog : EndpointGroupBase
             return result.Ok ? Results.Ok(result) : Results.Conflict(result);
         }
         catch (DbUpdateException)
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (PostgresException ex) when (ex.SqlState is "23505" or "40001" or "40P01")
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 or 1205 or 3960)
         {
             return Results.Conflict(new { code = "catalog_changed_retry" });
         }
@@ -266,12 +291,12 @@ public sealed class PlanCatalog : EndpointGroupBase
 
     public sealed record PublishRequest(string Fingerprint);
 
-    private static async Task<IResult> Publish(
+    public static async Task<IResult> Publish(
         ITenantContext actor, IdentityDbContext db, HttpContext http,
         Guid versionId, PublishRequest input, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!await IsLiveSystemAdministratorAsync(actor, db, ct)) return Results.Forbid();
+        if (!await CanPerformBillingAsync(actor, db, "PLAN-CATALOG.PUBLISH", ct)) return Results.Forbid();
         try
         {
             var result = await new SystemPlanCatalogAdminService(db)
@@ -279,6 +304,14 @@ public sealed class PlanCatalog : EndpointGroupBase
             return result.Ok ? Results.Ok(result) : Results.Conflict(result);
         }
         catch (DbUpdateException)
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (PostgresException ex) when (ex.SqlState is "23505" or "40001" or "40P01")
+        {
+            return Results.Conflict(new { code = "catalog_changed_retry" });
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 or 1205 or 3960)
         {
             return Results.Conflict(new { code = "catalog_changed_retry" });
         }
