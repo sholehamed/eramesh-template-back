@@ -16,6 +16,7 @@ public static class TenantWorkspacePermissionCatalog
     public const string GroupsAssignMembers = "TENANT.GROUPS.ASSIGN-MEMBERS";
     public const string GroupsAssignRoles = "TENANT.GROUPS.ASSIGN-ROLES";
     public const string BranchesManage = "TENANT.BRANCHES.MANAGE";
+    public const string BranchesChangeMain = "TENANT.BRANCHES.CHANGE-MAIN";
     public const string RolesAssignPermissions = "TENANT.ROLES.ASSIGN-PERMISSIONS";
     public const string RolesCreate = "TENANT.ROLES.CREATE";
     public const string RolesUpdate = "TENANT.ROLES.UPDATE";
@@ -40,6 +41,7 @@ public static class TenantWorkspacePermissionCatalog
         new(GroupsAssignMembers, "ACTION", "/dashboard/groups", "Add/remove ordinary members to Tenant groups", "tenant.workspace.groups.assign-members"),
         new(GroupsAssignRoles, "ACTION", "/dashboard/groups", "Assign ordinary Tenant roles to groups", "tenant.workspace.groups.assign-roles"),
         new(BranchesManage, "ACTION", "/dashboard/branches", "Create/update tenant branches", "tenant.workspace.branches.manage"),
+        new(BranchesChangeMain, "ACTION", "/dashboard/branches", "Replace the main tenant branch", "tenant.workspace.branches.change-main"),
         new(RolesAssignPermissions, "ACTION", "/dashboard/roles", "Assign tenant role permissions", "tenant.workspace.roles.assign-permissions"),
         new(RolesCreate, "ACTION", "/dashboard/roles", "Create tenant roles", "tenant.workspace.roles.create"),
         new(RolesUpdate, "ACTION", "/dashboard/roles", "Update tenant roles", "tenant.workspace.roles.update"),
