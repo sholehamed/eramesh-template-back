@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
+using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Endpoints;
 
 namespace Modules.System.Identity.Web.Util;
@@ -12,7 +13,7 @@ namespace Modules.System.Identity.Web.Util;
 /// Prepaid fixed IRR value. Not a coupon or a balance. No HTTP issuance or
 /// redemption route is exposed until the order settlement integration ships.
 /// </summary>
-public sealed class SystemPaymentCodeCatalogService(IdentityDbContext db, ITenantContext actor)
+public sealed class SystemPaymentCodeCatalogService(IdentityDbContext db, ITenantContext actor, TrustedTenantWriteScope writes)
 {
     public sealed record IssuePaymentCode(string Title, decimal Amount, DateTime StartsAtUtc, DateTime EndsAtUtc);
     public sealed record PaymentCodeView(Guid Id, string Title, decimal Amount, string Currency,
@@ -67,6 +68,7 @@ public sealed class SystemPaymentCodeCatalogService(IdentityDbContext db, ITenan
             Title = request.Title.Trim(), CodeHash = hash, Amount = request.Amount, Currency = "IRR",
             StartsAtUtc = request.StartsAtUtc, EndsAtUtc = request.EndsAtUtc, IsActive = true
         };
+        using var intent = writes.BeginPaymentCodeAdministration(actor, row.Id, disable: false);
         db.CatalogPaymentCodes.Add(row);
         await db.SaveChangesAsync(ct);
         return new(true, "payment_code_issued", View(row), secret);
@@ -79,6 +81,7 @@ public sealed class SystemPaymentCodeCatalogService(IdentityDbContext db, ITenan
         if (row is null) return new(false, "payment_code_not_found");
         if (row.RedeemedOrderId.HasValue) return new(false, "payment_code_already_redeemed");
         if (!row.IsActive) return new(true, "payment_code_already_disabled");
+        using var intent = writes.BeginPaymentCodeAdministration(actor, row.Id, disable: true);
         row.IsActive = false;
         try
         {

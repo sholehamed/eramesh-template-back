@@ -2073,7 +2073,7 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
 
                         t.HasCheckConstraint("CK_TenantPlanOrders_Currency", "\"Currency\" = 'IRR'");
 
-                        t.HasCheckConstraint("CK_TenantPlanOrders_Settlement", "(\"Status\" <> 'Settled') OR (\"SettledAtUtc\" IS NOT NULL AND \"SettlementKind\" IS NOT NULL AND \"SettlementReference\" IS NOT NULL AND \"SettlementReference\" <> '' AND ((\"NetAmount\" = 0 AND \"SettlementKind\" = 'ZeroTotalCoupon') OR (\"NetAmount\" > 0 AND \"SettlementKind\" IN ('GatewayVerified','ExternalManual'))))");
+                        t.HasCheckConstraint("CK_TenantPlanOrders_Settlement", "(\"Status\" <> 'Settled') OR (\"SettledAtUtc\" IS NOT NULL AND \"SettlementKind\" IS NOT NULL AND \"SettlementReference\" IS NOT NULL AND \"SettlementReference\" <> '' AND ((\"NetAmount\" = 0 AND \"SettlementKind\" = 'ZeroTotalCoupon') OR (\"NetAmount\" > 0 AND \"SettlementKind\" IN ('GatewayVerified','ExternalManual','PaymentCode'))))");
 
                         t.HasCheckConstraint("CK_TenantPlanOrders_Status", "\"Status\" IN ('Pending','Settled','Cancelled','Refunded')");
                     });

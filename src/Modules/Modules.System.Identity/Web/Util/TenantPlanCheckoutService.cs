@@ -262,6 +262,125 @@ public sealed class TenantPlanCheckoutService(
         }
     }
 
+    /// <summary>
+    /// Redeem prepaid value against the exact positive net amount of an existing
+    /// order. The order and code are locked/revalidated within one transaction.
+    /// No client-provided tenant, amount, settlement reference or paid flag.
+    /// </summary>
+    public async Task<OrderResult> RedeemPaymentCodeAsync(
+        ITenantContext actor, TrustedTenantWriteScope writes, Guid orderId, string? paymentCode,
+        DateTime nowUtc, CancellationToken ct)
+    {
+        if (orderId == Guid.Empty || nowUtc.Kind != DateTimeKind.Utc ||
+            !SystemPaymentCodeCatalogService.TryFingerprint(paymentCode, out var hash))
+            return new(false, "invalid_payment_code");
+        if (!db.Database.IsSqlServer() && !db.Database.IsNpgsql())
+            return new(false, "unsupported_provider");
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        try
+        {
+            return await strategy.ExecuteAsync(async () =>
+            {
+                db.ChangeTracker.Clear();
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                // Only the live, local, writable Tenant Owner with order authority.
+                if (!await TenantWorkspace.CanCreateOrderAsync(actor, db, ct) ||
+                    actor.ActiveTenantId is not Guid tenantId || actor.UserId is not Guid userId)
+                    return new OrderResult(false, "payment_code_forbidden");
+
+                var order = await db.TenantPlanOrders.SingleOrDefaultAsync(
+                    x => x.TenantId == tenantId && x.Id == orderId, ct);
+                if (order is null) return new OrderResult(false, "order_not_found");
+
+                if (db.Database.IsNpgsql())
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT 1 FROM \"CatalogPaymentCodes\" WHERE \"CodeHash\" = {hash} FOR UPDATE", ct);
+                var code = db.Database.IsSqlServer()
+                    ? await db.CatalogPaymentCodes.FromSqlInterpolated(
+                        $"SELECT * FROM dbo.CatalogPaymentCodes WITH (UPDLOCK,HOLDLOCK) WHERE CodeHash = {hash}")
+                        .SingleOrDefaultAsync(ct)
+                    : await db.CatalogPaymentCodes.SingleOrDefaultAsync(x => x.CodeHash == hash, ct);
+                if (code is null) return new OrderResult(false, "payment_code_invalid_or_unavailable");
+                var reference = "payment-code:" + code.Id.ToString("N");
+
+                if (order.Status == "Settled")
+                {
+                    var existing = await db.TenantSubscriptions.AsNoTracking().SingleOrDefaultAsync(
+                        x => x.TenantId == tenantId && x.SourceOrderId == order.Id, ct);
+                    return order.SettlementKind == "PaymentCode" && order.SettlementReference == reference &&
+                           code.RedeemedOrderId == order.Id && code.RedeemedAtUtc.HasValue && existing is not null
+                        ? new OrderResult(true, "already_settled", View(order), existing.Id)
+                        : new OrderResult(false, "already_settled_conflict");
+                }
+                if (order.Status != "Pending" || order.NetAmount <= 0m || order.Currency != "IRR" ||
+                    order.QuotedAtUtc > nowUtc || order.GrossAmount != order.NetAmount + order.DiscountAmount ||
+                    (order.CouponId is null && order.DiscountAmount != 0m))
+                    return new OrderResult(false, "order_not_payable");
+                if (!code.IsActive || code.RedeemedOrderId.HasValue || code.RedeemedAtUtc.HasValue ||
+                    nowUtc < code.StartsAtUtc || nowUtc >= code.EndsAtUtc || code.Currency != order.Currency)
+                    return new OrderResult(false, "payment_code_invalid_or_unavailable");
+                if (code.Amount != order.NetAmount)
+                    return new OrderResult(false, "payment_code_amount_mismatch");
+                if (await db.TenantSubscriptions.AsNoTracking().AnyAsync(
+                    x => x.TenantId == tenantId && x.Status == "Active", ct))
+                    return new OrderResult(false, "active_subscription_exists");
+
+                try
+                {
+                    var plan = await new PublishedPlanCatalogReader(db).ReadAsync(
+                        order.PlanVersionId, resources, capabilities, nowUtc, ct);
+                    if (plan.ModuleCodes.Count == 0 || !plan.Prices.Any(x =>
+                        x.BillingCycle == order.BillingCycle && x.Currency == order.Currency && x.Amount == order.GrossAmount))
+                        return new OrderResult(false, "plan_offer_unavailable");
+                }
+                catch (InvalidOperationException)
+                {
+                    return new OrderResult(false, "plan_not_saleable");
+                }
+
+                if (order.CouponId is Guid couponId)
+                {
+                    var check = await CatalogCouponRules.CheckAsync(db, couponId.ToString("D"),
+                        tenantId, order.PlanVersionId, order.GrossAmount, nowUtc, forSettlement: true, ct, isId: true);
+                    if (check.Coupon is null) return new OrderResult(false, check.Error);
+                    if (CatalogCouponRules.Discount(check.Coupon, order.GrossAmount) != order.DiscountAmount)
+                        return new OrderResult(false, "coupon_quote_changed");
+                    db.CatalogCouponRedemptions.Add(new CatalogCouponRedemption
+                    {
+                        TenantId = tenantId, CouponId = couponId, OrderId = order.Id,
+                        DiscountAmount = order.DiscountAmount, RedeemedAtUtc = nowUtc
+                    });
+                }
+
+                using var intent = writes.BeginPaymentCodeRedemption(actor, order, code, reference);
+                code.RedeemedOrderId = order.Id;
+                code.RedeemedAtUtc = nowUtc;
+                order.Status = "Settled";
+                order.SettledAtUtc = nowUtc;
+                order.SettlementKind = "PaymentCode";
+                order.SettlementReference = reference;
+                order.LastModifiedBy = userId;
+                order.LastModifiedAt = nowUtc;
+                var subscription = new TenantSubscription
+                {
+                    TenantId = tenantId, PlanVersionId = order.PlanVersionId, SourceOrderId = order.Id,
+                    Status = "Active", StartsAtUtc = nowUtc, ActivatedAtUtc = nowUtc,
+                    EndsAtUtc = order.BillingCycle == "yearly" ? nowUtc.AddYears(1) : nowUtc.AddMonths(1)
+                };
+                db.TenantSubscriptions.Add(subscription);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return new OrderResult(true, "payment_code_settled_and_activated", View(order), subscription.Id);
+            });
+        }
+        catch (Exception ex) when (ex is DbUpdateConcurrencyException || IsCheckoutConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return new(false, "payment_code_concurrent_retry");
+        }
+    }
+
     private async Task<OrderResult> SettleCoreAsync(
         Guid orderId, Guid verifiedBySystemUserId, ManualAttestation request,
         DateTime nowUtc, CancellationToken ct, ITenantContext actor, TrustedTenantWriteScope writes)

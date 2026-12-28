@@ -35,9 +35,36 @@ public sealed class TenantSaveChangesInterceptor(
         if (context is null) return;
 
         foreach (var entry in context.ChangeTracker.Entries()
-            .Where(e => e.Entity is IMustHaveTenant or Role))
+            .Where(e => e.Entity is IMustHaveTenant or Role or CatalogPaymentCode))
         {
             if (entry.State is EntityState.Unchanged or EntityState.Detached) continue;
+
+            if (entry.Entity is CatalogPaymentCode paymentCode)
+            {
+                if (trustedWrites.IsBootstrap) continue;
+                if (trustedWrites.HasSettlementIntent)
+                {
+                    if (!trustedWrites.AllowsSettlementMutation(tenant, paymentCode, entry.State) ||
+                        entry.Property(nameof(CatalogPaymentCode.RedeemedOrderId)).OriginalValue is not null ||
+                        entry.Property(nameof(CatalogPaymentCode.RedeemedAtUtc)).OriginalValue is not null ||
+                        entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                            (nameof(CatalogPaymentCode.RedeemedOrderId) or nameof(CatalogPaymentCode.RedeemedAtUtc) or
+                             nameof(CatalogPaymentCode.LastModifiedAt) or nameof(CatalogPaymentCode.LastModifiedBy) or
+                             nameof(CatalogPaymentCode.LastModifiedByIp))))
+                        throw new UnauthorizedAccessException("Payment code redemption exceeds the verified order intent.");
+                }
+                else if (!trustedWrites.AllowsPaymentCodeAdministration(tenant, paymentCode, entry.State) ||
+                    (entry.State == EntityState.Modified &&
+                     (entry.Property(nameof(CatalogPaymentCode.RedeemedOrderId)).OriginalValue is not null ||
+                      entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                          (nameof(CatalogPaymentCode.IsActive) or nameof(CatalogPaymentCode.LastModifiedAt) or
+                           nameof(CatalogPaymentCode.LastModifiedBy) or nameof(CatalogPaymentCode.LastModifiedByIp))))))
+                    throw new UnauthorizedAccessException("Payment code mutation requires an authorized code-bound operation.");
+                continue;
+            }
+
+            if (trustedWrites.HasPaymentCodeAdminIntent)
+                throw new UnauthorizedAccessException("Payment code administration cannot modify tenant records.");
 
             var scope = entry.Property(nameof(IMustHaveTenant.TenantId));
             if (entry.State is EntityState.Modified or EntityState.Deleted)
@@ -55,7 +82,8 @@ public sealed class TenantSaveChangesInterceptor(
                       entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
                           (nameof(TenantPlanOrder.Status) or nameof(TenantPlanOrder.SettledAtUtc) or
                            nameof(TenantPlanOrder.SettlementKind) or nameof(TenantPlanOrder.SettlementReference) or
-                           nameof(TenantPlanOrder.LastModifiedBy) or nameof(TenantPlanOrder.LastModifiedAt))))))
+                           nameof(TenantPlanOrder.LastModifiedBy) or nameof(TenantPlanOrder.LastModifiedAt) or
+                           nameof(TenantPlanOrder.LastModifiedByIp))))))
                     throw new UnauthorizedAccessException("Write exceeds the verified order settlement intent.");
                 continue;
             }

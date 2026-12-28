@@ -243,7 +243,7 @@ public static class TenantWorkspace
             current, db, TenantWorkspacePermissionCatalog.SubscriptionRead, ct);
     }
 
-    private static async Task<bool> CanCreateOrderAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct) =>
+    internal static async Task<bool> CanCreateOrderAsync(ITenantContext current, IdentityDbContext db, CancellationToken ct) =>
         await CanReadOrdersAsync(current, db, ct) &&
         await TenantWorkspacePermissionEvaluator.CanManageRegisteredOwnerActionAsync(
             current, db, TenantWorkspacePermissionCatalog.SubscriptionOrder,

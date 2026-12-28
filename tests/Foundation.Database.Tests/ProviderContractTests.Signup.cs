@@ -444,6 +444,92 @@ public sealed partial class ProviderContractTests
                 .CountAsync(x => x.TenantId == loserTenant.TenantId || x.TenantId == receipt.TenantId));
             Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
                 x.TenantId == loserTenant.TenantId || x.TenantId == receipt.TenantId));
+            // Independent fixed-value code: one code, two real Tenant Owners,
+            // competing for different orders with exactly the same net amount.
+            async Task<SystemPaymentCodeCatalogService.IssueResult> IssuePayment(decimal amount, DateTime? starts = null)
+            {
+                await using var db = new IdentityDbContext(systemOptions.Options, systemActor);
+                return await new SystemPaymentCodeCatalogService(db, systemActor, systemWrites)
+                    .IssueAsync(new("Prepaid test", amount, starts ?? now.AddMinutes(-1), now.AddDays(1)), now, default);
+            }
+            var fifth = await RegisterAdditional("fifth", "09123456783");
+            var sixth = await RegisterAdditional("sixth", "09123456784");
+            var seventh = await RegisterAdditional("seventh", "09123456785");
+            var fifthQuote = await Redeem(fifth, orderRequest);
+            var sixthQuote = await Redeem(sixth, orderRequest);
+            Assert.True(fifthQuote.Ok, fifthQuote.Code);
+            Assert.True(sixthQuote.Ok, sixthQuote.Code);
+            var prepaid = await IssuePayment(12000m);
+            var wrongAmount = await IssuePayment(12001m);
+            var futureCode = await IssuePayment(12000m, now.AddMinutes(10));
+            Assert.True(prepaid.Ok, prepaid.Code);
+            Assert.True(wrongAmount.Ok, wrongAmount.Code);
+            Assert.True(futureCode.Ok, futureCode.Code);
+
+            async Task<TenantPlanCheckoutService.OrderResult> Pay(PublicSignup.SignupReceipt customer,
+                Guid id, string? code, bool writable = true)
+            {
+                var current = new TenantContext();
+                current.InitializeTenant(customer.OwnerUserId, customer.TenantId,
+                    [customer.TenantId], writable ? [customer.TenantId] : [], customer.TenantId);
+                var trusted = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+                var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                    .AddInterceptors(new TenantSaveChangesInterceptor(current, trusted));
+                await using var db = new IdentityDbContext(scoped.Options, current);
+                return await new TenantPlanCheckoutService(db, fixture)
+                    .RedeemPaymentCodeAsync(current, trusted, id, code, now, default);
+            }
+            Assert.Equal("payment_code_forbidden", (await Pay(fifth, fifthQuote.Order!.Id, prepaid.SecretCode, false)).Code);
+            Assert.Equal("order_not_found", (await Pay(fifth, sixthQuote.Order!.Id, prepaid.SecretCode)).Code);
+            Assert.Equal("payment_code_amount_mismatch", (await Pay(fifth, fifthQuote.Order.Id, wrongAmount.SecretCode)).Code);
+            Assert.Equal("payment_code_invalid_or_unavailable", (await Pay(fifth, fifthQuote.Order.Id, futureCode.SecretCode)).Code);
+            Assert.Equal("invalid_payment_code", (await Pay(fifth, fifthQuote.Order.Id, issued.SecretCode)).Code);
+
+            var codeRace = await Task.WhenAll(Pay(fifth, fifthQuote.Order.Id, prepaid.SecretCode),
+                Pay(sixth, sixthQuote.Order.Id, prepaid.SecretCode));
+            var paidWithCode = Assert.Single(codeRace.Where(x => x.Ok));
+            var failedPay = Assert.Single(codeRace.Where(x => !x.Ok));
+            Assert.Contains(failedPay.Code, new[] { "payment_code_concurrent_retry", "payment_code_invalid_or_unavailable" });
+            Assert.Equal("payment_code_settled_and_activated", paidWithCode.Code);
+            Assert.Equal("PaymentCode", paidWithCode.Order!.SettlementKind);
+            var paymentWinner = paidWithCode.Order.TenantId == fifth.TenantId ? fifth : sixth;
+            var paymentLoser = paidWithCode.Order.TenantId == fifth.TenantId ? sixth : fifth;
+            var loserOrder = paidWithCode.Order.TenantId == fifth.TenantId ? sixthQuote.Order.Id : fifthQuote.Order.Id;
+            Assert.Equal("already_settled", (await Pay(paymentWinner, paidWithCode.Order.Id, prepaid.SecretCode)).Code);
+            Assert.Equal("payment_code_invalid_or_unavailable", (await Pay(paymentLoser, loserOrder, prepaid.SecretCode)).Code);
+            var consumed = await setup.CatalogPaymentCodes.AsNoTracking().SingleAsync(x => x.Id == prepaid.PaymentCode!.Id);
+            Assert.Equal(paidWithCode.Order.Id, consumed.RedeemedOrderId);
+            Assert.NotNull(consumed.RedeemedAtUtc);
+            Assert.Equal("Pending", (await setup.TenantPlanOrders.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().SingleAsync(x => x.Id == loserOrder)).Status);
+            Assert.Single(await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().Where(x => x.TenantId == fifth.TenantId || x.TenantId == sixth.TenantId).ToArrayAsync());
+
+            // A partial discount reduces the server-priced order; prepaid value
+            // settles the remainder without being recorded as another discount.
+            var combinedCoupon = await coupons.IssueAsync(definition with { Title = "Combined", Value = 50m }, default);
+            Assert.True(combinedCoupon.Ok, combinedCoupon.Code);
+            var combinedQuote = await Redeem(seventh, orderRequest with { CouponCode = combinedCoupon.SecretCode });
+            Assert.True(combinedQuote.Ok, combinedQuote.Code);
+            var remainingPayment = await IssuePayment(6000m);
+            Assert.True(remainingPayment.Ok, remainingPayment.Code);
+            var combined = await Pay(seventh, combinedQuote.Order!.Id, remainingPayment.SecretCode);
+            Assert.True(combined.Ok, combined.Code);
+            Assert.Equal(12000m, combined.Order!.GrossAmount);
+            Assert.Equal(6000m, combined.Order.DiscountAmount);
+            Assert.Equal(6000m, combined.Order.NetAmount);
+            Assert.Equal(1, (await coupons.ListAsync(default)).Single(x => x.Id == combinedCoupon.Coupon!.Id).SettledUses);
+            Assert.False(await setup.TenantModules.IgnoreQueryFilters().AnyAsync(x =>
+                x.TenantId == fifth.TenantId || x.TenantId == sixth.TenantId || x.TenantId == seventh.TenantId));
+            await using (var adminDb = new IdentityDbContext(systemOptions.Options, systemActor))
+            {
+                var adminCatalog = new SystemPaymentCodeCatalogService(adminDb, systemActor, systemWrites);
+                Assert.Equal("payment_code_already_redeemed", (await adminCatalog.DisableAsync(consumed.Id, default)).Code);
+                var unscopedCode = await adminDb.CatalogPaymentCodes.SingleAsync(x => x.Id == wrongAmount.PaymentCode!.Id);
+                unscopedCode.Amount = 1m;
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => adminDb.SaveChangesAsync());
+            }
+
             setup.UserPermissions.Add(new UserPermission
             {
                 TenantId = master.Id, UserId = admin.Id, PermissionId = settlePermission.Id, IsGranted = false

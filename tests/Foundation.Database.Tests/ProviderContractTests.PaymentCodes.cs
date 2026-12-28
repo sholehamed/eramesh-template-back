@@ -45,7 +45,7 @@ public sealed partial class ProviderContractTests
             var scoped = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
                 .AddInterceptors(new TenantSaveChangesInterceptor(actor, writes));
             await using var db = new IdentityDbContext(scoped.Options, actor);
-            var service = new SystemPaymentCodeCatalogService(db, actor);
+            var service = new SystemPaymentCodeCatalogService(db, actor, writes);
             var now = DateTime.UtcNow;
             var input = new SystemPaymentCodeCatalogService.IssuePaymentCode("Offline sale", 5_000_000m,
                 now.AddMinutes(-1), now.AddDays(1));
