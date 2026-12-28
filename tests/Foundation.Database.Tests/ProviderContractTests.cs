@@ -1153,6 +1153,33 @@ public sealed class ProviderContractTests
                 .AddInterceptors(new TenantSaveChangesInterceptor(current, scope));
             await using var db = new IdentityDbContext(scopedOptions.Options, current);
 
+            var createdBranch = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
+                await TenantWorkspace.CreateBranch(current, db, new DefaultHttpContext(),
+                    new("North", "City", "Address", null), default)).Value!;
+            var branchDetail = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
+                await TenantWorkspace.GetBranch(current, db, new DefaultHttpContext(), createdBranch.Id, default)).Value!;
+            Assert.Equal(8, Convert.FromBase64String(branchDetail.Version!).Length);
+            var foreignBranch = new Branch { TenantId = other.Id, Name = "Foreign", City = "City", Address = "Secret", IsMain = true };
+            setup.Branches.Add(foreignBranch);
+            await setup.SaveChangesAsync();
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.GetBranch(current, db, new DefaultHttpContext(), foreignBranch.Id, default)).StatusCode);
+            Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), foreignBranch.Id,
+                    new("Attack", "City", "Address", null, branchDetail.Version), default)).StatusCode);
+            var changedBranch = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.WorkspaceBranchDto>>(
+                await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), branchDetail.Id,
+                    new("Updated", "City", "Address", null, branchDetail.Version), default)).Value!;
+            Assert.NotEqual(branchDetail.Version, changedBranch.Version);
+            Assert.False(changedBranch.IsMain);
+            await using (var staleDb = new IdentityDbContext(scopedOptions.Options, current))
+            {
+                Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                    await TenantWorkspace.UpdateBranch(current, staleDb, new DefaultHttpContext(), branchDetail.Id,
+                        new("Stale", "City", "Address", null, branchDetail.Version), default)).StatusCode);
+                Assert.Equal("Updated", (await staleDb.Branches.AsNoTracking().SingleAsync(x => x.Id == branchDetail.Id)).Name);
+            }
+
             var started = DateTime.UtcNow.AddSeconds(-1);
             var role = await TenantRoleLifecycleWriter.CreateAsync(current, db, new("Scheduler", null));
             var group = await TenantGroupLifecycleWriter.CreateAsync(current, db, new("Support", null));

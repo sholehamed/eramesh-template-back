@@ -27,9 +27,9 @@ public sealed class TenantBranchWritesTests
         db.Tenants.Add(new Tenant(foreignId, null, "Unrelated", "unrelated", "foreign.test")
             { RowVersion = [1] });
         var main = new Branch { TenantId = tenantId, Name = "Main", City = "Tehran",
-            Address = "Main street", IsMain = true, RowVersion = [1] };
+            Address = "Main street", IsMain = true, RowVersion = [1, 0, 0, 0, 0, 0, 0, 0] };
         var foreign = new Branch { TenantId = foreignId, Name = "Foreign", City = "Other",
-            Address = "Secret", IsMain = true, RowVersion = [1] };
+            Address = "Secret", IsMain = true, RowVersion = [1, 0, 0, 0, 0, 0, 0, 0] };
         db.Branches.AddRange(main, foreign);
         await db.SaveChangesAsync();
 
@@ -45,9 +45,22 @@ public sealed class TenantBranchWritesTests
         Assert.True(await db.Branches.AnyAsync(x => x.Id == created.Value.Id &&
             x.TenantId == tenantId && !x.IsMain));
 
+        var detail = Assert.IsType<Ok<TenantWorkspace.WorkspaceBranchDto>>(
+            await TenantWorkspace.GetBranch(current, db, new DefaultHttpContext(), main.Id, default));
+        var version = detail.Value!.Version;
+        Assert.Equal(8, Convert.FromBase64String(version!).Length);
+        Assert.IsType<NotFound>(await TenantWorkspace.GetBranch(
+            current, db, new DefaultHttpContext(), foreign.Id, default));
+        Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+            await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), main.Id,
+                new("Stale", "City", "Address", null, "AAAAAAAAAAA="), default)).StatusCode);
+        Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+            await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), main.Id,
+                new("Missing version", "City", "Address", null), default)).StatusCode);
+
         var edited = Assert.IsType<Ok<TenantWorkspace.WorkspaceBranchDto>>(
             await TenantWorkspace.UpdateBranch(current, db, new DefaultHttpContext(), main.Id,
-                new TenantWorkspace.BranchWriteRequest(" Updated main ", "Tehran", "Address", null), default));
+                new TenantWorkspace.BranchWriteRequest(" Updated main ", "Tehran", "Address", null, version), default));
         Assert.True(edited.Value!.IsMain);
         Assert.Equal("Updated main", edited.Value.Name);
         Assert.Equal(tenantId, (await db.Branches.FindAsync(main.Id))!.TenantId);
@@ -76,6 +89,8 @@ public sealed class TenantBranchWritesTests
             readOnlyOwner, db, new DefaultHttpContext(), request, default));
         AssertForbidden(await TenantWorkspace.UpdateBranch(
             readOnlyOwner, db, new DefaultHttpContext(), Guid.NewGuid(), request, default));
+        AssertForbidden(await TenantWorkspace.GetBranch(
+            readOnlyOwner, db, new DefaultHttpContext(), Guid.NewGuid(), default));
 
         var staff = Current(tenantId, staffId, canWrite: true);
         AssertForbidden(await TenantWorkspace.CreateBranch(
@@ -97,7 +112,7 @@ public sealed class TenantBranchWritesTests
         await using var db = await OpenAsync(current);
         await SeedOwnerAsync(db, tenantId, actor);
         var main = new Branch { TenantId = tenantId, Name = "Main", City = "Tehran",
-            Address = "Old", IsMain = true, RowVersion = [1] };
+            Address = "Old", IsMain = true, RowVersion = [1, 0, 0, 0, 0, 0, 0, 0] };
         db.Branches.Add(main);
         await db.SaveChangesAsync();
 
