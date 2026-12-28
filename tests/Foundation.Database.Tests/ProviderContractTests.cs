@@ -1520,7 +1520,20 @@ public sealed class ProviderContractTests
                 await TenantWorkspace.GetMemberAudit(current, db, profileHttp, memberId: noEmail.Id)).Value!;
             Assert.Single(profileAudit.Items, x => x.Action == "update");
 
+            var unknown = new User(Guid.NewGuid(), own.Id, "legacy.inactive", "legacy@example.test", "Legacy", "Inactive", UserType.Tenant, false)
+            { NormalizedUserName = "LEGACY.INACTIVE", NormalizedEmail = "LEGACY@EXAMPLE.TEST", PasswordHash = "fixture" };
+            setup.Users.Add(unknown);
+            await setup.SaveChangesAsync();
+            var statusPage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceMemberDto>>>(
+                await TenantWorkspace.GetMembers(current, db, new DefaultHttpContext())).Value!;
+            Assert.Equal("pending_activation", Assert.Single(statusPage.Items, x => x.Id == noEmail.Id).LifecycleStatus);
+            Assert.Equal("active", Assert.Single(statusPage.Items, x => x.Id == owner.Id).LifecycleStatus);
+            Assert.Equal("inactive_unknown", Assert.Single(statusPage.Items, x => x.Id == unknown.Id).LifecycleStatus);
             var sender = new InvitationFixtureSender();
+            await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
+                TenantMemberInvitationWriter.InviteAsync(current, db, sender, unknown.Id));
+            await Assert.ThrowsAsync<FirstLoginTargetException>(() =>
+                TenantFirstLoginWriter.IssueAsync(current, db, hasher, unknown.Id));
             await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
                 TenantMemberInvitationWriter.InviteAsync(current, db, sender, noEmail.Id));
             await Assert.ThrowsAsync<TenantInvitationTargetException>(() =>
@@ -1645,7 +1658,9 @@ public sealed class ProviderContractTests
                 new("rollback.staff", "rollback@example.test", "Rollback", "Staff"));
             var rollbackSender = new InvitationFixtureSender();
             await TenantMemberInvitationWriter.InviteAsync(current, db, rollbackSender, rollback.Id);
-            await connection.ExecuteAsync($"DROP TABLE {ledger}");
+            await connection.ExecuteAsync(database.Provider == DatabaseProvider.PostgreSql
+                ? $"ALTER TABLE {ledger} ADD CONSTRAINT ck_test_member_invitation CHECK ({Q("Action")} NOT IN ('invite_activated','invite_issued')) NOT VALID"
+                : $"ALTER TABLE {ledger} WITH NOCHECK ADD CONSTRAINT ck_test_member_invitation CHECK ({Q("Action")} NOT IN ('invite_activated','invite_issued'))");
             await using var failedActivation = new IdentityDbContext(options.Options, new TenantContext());
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
                 TenantMemberInvitationWriter.ActivateAsync(failedActivation, hasher, Request(rollbackSender.Token)));
@@ -1826,6 +1841,17 @@ public sealed class ProviderContractTests
             Assert.Equal(3, actions.Count(x => x == "temp_issued"));
             Assert.Equal(2, actions.Count(x => x == "temp_verified"));
             Assert.Equal(1, actions.Count(x => x == "temp_activated"));
+            // Simulate separately disabled previously activated identity; it must
+            // not re-enter either initial-onboarding route (even without confirmed email).
+            var disabled = await setup.Users.SingleAsync(u => u.Id == activated.Id);
+            disabled.IsActive = false;
+            await setup.SaveChangesAsync();
+            var directory = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWorkspace.DirectoryPage<TenantWorkspace.WorkspaceMemberDto>>>(
+                await TenantWorkspace.GetMembers(current, db, new DefaultHttpContext())).Value!;
+            Assert.Equal("inactive_previously_activated", Assert.Single(directory.Items, x => x.Id == activated.Id).LifecycleStatus);
+            await Assert.ThrowsAsync<FirstLoginTargetException>(() =>
+                TenantFirstLoginWriter.IssueAsync(current, db, hasher, activated.Id));
+
 
             var expired = await TenantPendingMemberWriter.CreateWithInitialPasswordAsync(current, db, hasher,
                 new("expired.temp", null, "Expired", "Staff"));
@@ -1865,7 +1891,9 @@ public sealed class ProviderContractTests
             await using (var anonymous = new IdentityDbContext(options.Options, new TenantContext()))
                 rollbackProof = await TenantFirstLoginWriter.StartAsync(anonymous, hasher,
                     new(own.Slug, rollback.Member.UserName, rollback.TemporaryPassword));
-            await connection.ExecuteAsync($"DROP TABLE {ledger}");
+            await connection.ExecuteAsync(database.Provider == DatabaseProvider.PostgreSql
+                ? $"ALTER TABLE {ledger} ADD CONSTRAINT ck_test_member_activation CHECK ({Q("Action")} NOT IN ('temp_activated','create_inactive')) NOT VALID"
+                : $"ALTER TABLE {ledger} WITH NOCHECK ADD CONSTRAINT ck_test_member_activation CHECK ({Q("Action")} NOT IN ('temp_activated','create_inactive'))");
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Complete(
                 new(own.Slug, rollbackProof.Challenge, password)));
             Assert.False((await setup.Users.AsNoTracking().SingleAsync(x => x.Id == rollback.Member.Id)).IsActive);
