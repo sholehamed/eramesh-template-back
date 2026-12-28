@@ -6,6 +6,7 @@ namespace Modules.System.Identity.Web.Endpoints;
 /// </summary>
 public static class TenantWorkspacePermissionCatalog
 {
+    public const string BusinessUpdate = "TENANT.BUSINESS.UPDATE";
     public const string MembersRead = "TENANT.MEMBERS.READ";
     public const string RolesRead = "TENANT.ROLES.READ";
     public const string GroupsRead = "TENANT.GROUPS.READ";
@@ -29,6 +30,7 @@ public static class TenantWorkspacePermissionCatalog
     public sealed record Definition(string Key, string Kind, string Route, string Name, string UiKey);
     public static IReadOnlyList<Definition> Definitions { get; } =
     [
+        new(BusinessUpdate, "ACTION", "/dashboard/business", "Update business contact and display profile", "tenant.workspace.business.update"),
         new(MembersRead, "PAGE", "/dashboard/members", "View tenant members", "tenant.workspace.members"),
         new(RolesRead, "PAGE", "/dashboard/roles", "View tenant roles", "tenant.workspace.roles"),
         new(GroupsRead, "PAGE", "/dashboard/groups", "View tenant groups", "tenant.workspace.groups"),

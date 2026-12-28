@@ -20,7 +20,7 @@ public sealed class ModuleResourceContractsTests
             x.ModuleCode == "tenant-workspace");
         Assert.Equal("tenant-administration", tenant.ResourceCode);
         Assert.Equal(ModuleProductClass.TenantCoreAdministration, tenant.ProductClass);
-        Assert.Equal(19, tenant.PermissionCodes.Count);
+        Assert.Equal(20, tenant.PermissionCodes.Count);
         Assert.Contains("TENANT.MEMBERS.UPDATE", tenant.PermissionCodes);
         Assert.DoesNotContain(registry, x =>
             x.ProductClass == ModuleProductClass.Commercial);

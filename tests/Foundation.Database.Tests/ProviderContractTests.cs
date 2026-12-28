@@ -1462,6 +1462,13 @@ public sealed class ProviderContractTests
         {
             await setup.Database.MigrateAsync();
             setup.Tenants.AddRange(own, other);
+            setup.BusinessProfiles.AddRange(
+                new BusinessProfile { TenantId = own.Id, DisplayName = "Original", ActivityType = "solo",
+                    City = "Original city", Address = "Original address", RequestedPlanKey = "solo",
+                    RequestedBillingCycle = "monthly", AcceptedAtUtc = DateTime.UtcNow },
+                new BusinessProfile { TenantId = other.Id, DisplayName = "Foreign", ActivityType = "other",
+                    City = "Foreign city", Address = "Foreign address", RequestedPlanKey = "other",
+                    RequestedBillingCycle = "monthly", AcceptedAtUtc = DateTime.UtcNow });
             setup.Users.AddRange(owner, foreign);
             setup.Roles.Add(ownerRole);
             setup.UserRoles.Add(new UserRole(own.Id, owner.Id, ownerRole.Id));
@@ -1477,6 +1484,43 @@ public sealed class ProviderContractTests
                 .AddInterceptors(new TenantSaveChangesInterceptor(current, scope));
             await using var db = new IdentityDbContext(scopedOptions.Options, current);
             var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<User>();
+
+            var businessHttp = new DefaultHttpContext();
+            var business = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBusinessProfileWriter.Profile>>(
+                await TenantWorkspace.GetBusinessProfile(current, db, businessHttp, default)).Value!;
+            Assert.Equal(own.Id, business.TenantId);
+            Assert.Equal("Original", business.DisplayName);
+            var businessRequest = new TenantBusinessProfileWriter.UpdateRequest(" New name ", "New city", "New address", "123", business.Version);
+            var editedBusiness = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantBusinessProfileWriter.Profile>>(
+                await TenantWorkspace.UpdateBusinessProfile(current, db, businessHttp, businessRequest, default)).Value!;
+            Assert.Equal("New name", editedBusiness.DisplayName);
+            Assert.NotEqual(business.Version, editedBusiness.Version);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateBusinessProfile(current, db, businessHttp, businessRequest, default)).StatusCode);
+            Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateBusinessProfile(current, db, businessHttp,
+                    businessRequest with { DisplayName = "", ExpectedVersion = editedBusiness.Version }, default)).StatusCode);
+            var storedBusiness = await db.BusinessProfiles.AsNoTracking().SingleAsync(p => p.TenantId == own.Id);
+            Assert.Equal("New name", storedBusiness.DisplayName);
+            Assert.Equal("123", storedBusiness.Phone);
+            Assert.Equal("solo", storedBusiness.RequestedPlanKey);
+            Assert.Equal("solo", storedBusiness.ActivityType);
+            Assert.Equal("monthly", storedBusiness.RequestedBillingCycle);
+            // The uninitialized setup context cannot see tenant-scoped rows. The
+            // test alone uses the named filter bypass to verify foreign data stayed intact.
+            Assert.False(await db.BusinessProfiles.AsNoTracking().AnyAsync(p => p.TenantId == other.Id));
+            Assert.Equal("Foreign", (await setup.BusinessProfiles.IgnoreQueryFilters(["tenant"])
+                .AsNoTracking().SingleAsync(p => p.TenantId == other.Id)).DisplayName);
+            Assert.Equal("Invitation workspace", (await setup.Tenants.AsNoTracking().SingleAsync(t => t.Id == own.Id)).Name);
+            var businessPermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.BusinessUpdate);
+            var businessDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = businessPermission.Id, IsGranted = false };
+            setup.UserPermissions.Add(businessDeny);
+            await setup.SaveChangesAsync();
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWorkspace.UpdateBusinessProfile(current, db, businessHttp,
+                    businessRequest with { ExpectedVersion = editedBusiness.Version }, default)).StatusCode);
+            setup.UserPermissions.Remove(businessDeny);
+            await setup.SaveChangesAsync();
 
             var input = new TenantPendingMemberWriter.CreateRequest("invite.staff", "staff@example.test", "Invite", "Staff");
             var member = await TenantPendingMemberWriter.CreateAsync(current, db, hasher, input);

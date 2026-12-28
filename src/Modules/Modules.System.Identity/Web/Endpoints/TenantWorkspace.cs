@@ -43,6 +43,10 @@ public static class TenantWorkspace
             .WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/subscription/usage", GetCurrentSubscriptionUsage)
             .RequireAuthorization().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", GetBusinessProfile)
+            .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", UpdateBusinessProfile)
+            .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/branches", GetBranches)
             .RequireAuthorization()
             .Produces<List<WorkspaceBranchDto>>(StatusCodes.Status200OK)
@@ -272,6 +276,40 @@ public static class TenantWorkspace
             subscriptionStatus = "pending_activation"
         });
     }
+    public static async Task<IResult> GetBusinessProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var profile = await TenantBusinessProfileWriter.ReadAsync(current, db, ct);
+            return profile is null ? Results.NotFound() : Results.Ok(profile);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+    }
+
+    public static async Task<IResult> UpdateBusinessProfile(ITenantContext current, IdentityDbContext db,
+        HttpContext http, TenantBusinessProfileWriter.UpdateRequest request, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var profile = await TenantBusinessProfileWriter.UpdateAsync(current, db, request, ct);
+            return profile is null ? Results.NotFound() : Results.Ok(profile);
+        }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (BusinessProfileValidationException e)
+        { return Results.Problem(statusCode: 400, title: "Invalid business profile", detail: e.Message); }
+        catch (BusinessProfileConflictException)
+        { return Results.Problem(statusCode: 409, title: "Business profile changed; reload before saving"); }
+        catch (DbUpdateException)
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
+        catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
+        catch (SqlException e) when (e.Number is 1205 or 3960)
+        { return Results.Problem(statusCode: 409, title: "Concurrent profile change"); }
+    }
+
     /// <summary>Read-only owned branch summary; no tenant ID is accepted from the client.</summary>
     public sealed record WorkspaceBranchDto(
         Guid Id, string Name, string City, string Address, string? Phone, bool IsMain);
@@ -466,6 +504,8 @@ public static class TenantWorkspace
                 allowed = allowed && await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.MembersChangeState)
                 allowed = allowed && await TenantMemberStateWriter.CanWriteAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.BusinessUpdate)
+                allowed = allowed && await TenantBusinessProfileWriter.CanWriteAsync(current, db, ct);
             entries.Add(new UiAccessItem(
                 definition.Key, definition.Kind, definition.Route, allowed));
         }
