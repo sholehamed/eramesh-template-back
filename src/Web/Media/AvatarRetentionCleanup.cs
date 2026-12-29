@@ -15,14 +15,63 @@ public sealed class AvatarRetentionCleanup(AvatarRetentionCandidateReader candid
     public sealed record BatchResult(int Scanned, int Deleted, int Referenced, int NoLongerEligible,
         AvatarRetentionCandidateReader.Candidate? NextAfter);
 
-    public async Task<BatchResult> RunBatchAsync(int limit, AvatarRetentionCandidateReader.Candidate? after = null,
+    // A scheduler must durably carry the continuation between invocations.
+    // The cutoff remains fixed for the entire sweep, so new releases do not
+    // continually extend it. Each invocation has a finite work budget.
+    public const int MaxBatchesPerSlice = 10;
+    public sealed record CycleCursor(DateTime CutoffUtc, AvatarRetentionCandidateReader.Candidate After);
+    public sealed record CycleSliceResult(int Batches, int Scanned, int Deleted, int Referenced,
+        int NoLongerEligible, CycleCursor? Next);
+
+    public async Task<CycleSliceResult> RunCycleSliceAsync(int batchSize, int maxBatches,
+        CycleCursor? continuation = null, CancellationToken ct = default)
+    {
+        if (batchSize is < 1 or > AvatarRetentionCandidateReader.MaxBatchSize)
+            throw new ArgumentOutOfRangeException(nameof(batchSize));
+        if (maxBatches is < 1 or > MaxBatchesPerSlice)
+            throw new ArgumentOutOfRangeException(nameof(maxBatches));
+
+        var latestCutoff = DateTime.UtcNow.Subtract(AvatarRetentionDeleteWriter.MinimumAge);
+        var cutoff = continuation?.CutoffUtc ?? latestCutoff;
+        if (cutoff.Kind != DateTimeKind.Utc || cutoff > latestCutoff ||
+            (continuation is not null && (continuation.After is null ||
+                continuation.After.ReleasedAtUtc > cutoff)))
+            throw new ArgumentException("Invalid retention cycle continuation.", nameof(continuation));
+
+        var after = continuation?.After;
+        var scanned = 0;
+        var deleted = 0;
+        var referenced = 0;
+        var skipped = 0;
+        for (var batch = 1; batch <= maxBatches; batch++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await RunBatchAtAsync(cutoff, batchSize, after, ct);
+            scanned += result.Scanned;
+            deleted += result.Deleted;
+            referenced += result.Referenced;
+            skipped += result.NoLongerEligible;
+            after = result.NextAfter;
+            if (after is null)
+                return new CycleSliceResult(batch, scanned, deleted, referenced, skipped, null);
+        }
+        // A failed slice publishes no cursor; retrying the previous input is
+        // safe because each successful DELETE is independently committed.
+        return new CycleSliceResult(maxBatches, scanned, deleted, referenced, skipped,
+            new CycleCursor(cutoff, after!));
+    }
+
+    public Task<BatchResult> RunBatchAsync(int limit, AvatarRetentionCandidateReader.Candidate? after = null,
         CancellationToken ct = default)
+        => RunBatchAtAsync(DateTime.UtcNow.Subtract(AvatarRetentionDeleteWriter.MinimumAge), limit, after, ct);
+
+    private async Task<BatchResult> RunBatchAtAsync(DateTime cutoff, int limit,
+        AvatarRetentionCandidateReader.Candidate? after, CancellationToken ct)
     {
         // This is a separate maintenance scope, never a request transaction.
         if (identity.Database.CurrentTransaction is not null)
             throw new InvalidOperationException("Avatar cleanup requires independent Identity reads.");
 
-        var cutoff = DateTime.UtcNow.Subtract(AvatarRetentionDeleteWriter.MinimumAge);
         var rows = await candidates.ListAfterAsync(cutoff, limit, after, ct);
         var deleted = 0;
         var referenced = 0;
