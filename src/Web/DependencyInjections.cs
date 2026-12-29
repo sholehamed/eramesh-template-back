@@ -1,5 +1,8 @@
 ﻿using Microsoft.AspNetCore.HttpOverrides;
 using Web.Shared.Util;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Server.Deployment;
 using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage;
 using Modules.System.Bff;
@@ -32,6 +35,10 @@ namespace Server
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
             builder.Services.AddOpenApi();
+            builder.Services.AddHealthChecks()
+                .AddCheck<DeploymentReadinessHealthCheck>("deployment-storage",
+                    failureStatus: HealthStatus.Unhealthy, tags: ["ready"],
+                    timeout: TimeSpan.FromSeconds(5));
             builder.Services.AddAntiforgery();
             builder.Services.AddMediaStorage(builder.Configuration,
                 typeof(MediaPostgreSqlContextFactory).Assembly.FullName,
@@ -113,6 +120,18 @@ namespace Server
                 BffStorageSchema.VerifyConfiguredAsync(configuration).GetAwaiter().GetResult();
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
+            // Operational probes are deliberately outside the product API/permission
+            // registry. Expose only status; use the internal container HTTP port.
+            app.MapHealthChecks("/health/live", new HealthCheckOptions
+            {
+                Predicate = _ => false,
+                AllowCachingResponses = false
+            }).AllowAnonymous().ExcludeFromDescription();
+            app.MapHealthChecks("/health/ready", new HealthCheckOptions
+            {
+                Predicate = check => check.Tags.Contains("ready"),
+                AllowCachingResponses = false
+            }).AllowAnonymous().ExcludeFromDescription();
 
             // Salon Modules
           

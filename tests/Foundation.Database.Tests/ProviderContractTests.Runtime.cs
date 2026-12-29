@@ -131,6 +131,25 @@ public sealed partial class ProviderContractTests
                 Assert.Equal(database.Provider == DatabaseProvider.PostgreSql
                     ? "Hangfire.PostgreSql.PostgreSqlStorage" : "Hangfire.SqlServer.SqlServerStorage",
                     app.Services.GetRequiredService<JobStorage>().GetType().FullName);
+                async Task AssertProbeAsync(string path, HttpStatusCode expected, string status)
+                {
+                    using var probe = await client.GetAsync(path);
+                    Assert.Equal(expected, probe.StatusCode);
+                    Assert.Equal(status, await probe.Content.ReadAsStringAsync());
+                    Assert.True(probe.Headers.CacheControl?.NoStore == true);
+                }
+
+                await AssertProbeAsync("/health/live", HttpStatusCode.OK, "Healthy");
+                await AssertProbeAsync("/health/ready", HttpStatusCode.OK, "Healthy");
+
+                // Runtime drift: readiness must fail while liveness stays healthy.
+                // Repeated probes must not recreate a removed table or expose details.
+                await db.Database.ExecuteSqlRawAsync(database.Provider == DatabaseProvider.PostgreSql
+                    ? "DROP TABLE public.foundation_bff_sessions;"
+                    : "DROP TABLE dbo.FoundationBffSessions;");
+                await AssertProbeAsync("/health/ready", HttpStatusCode.ServiceUnavailable, "Unhealthy");
+                await AssertProbeAsync("/health/live", HttpStatusCode.OK, "Healthy");
+                await AssertProbeAsync("/health/ready", HttpStatusCode.ServiceUnavailable, "Unhealthy");
                 await app.StopAsync();
             }
 
@@ -142,9 +161,6 @@ public sealed partial class ProviderContractTests
             Assert.Equal(roles, await db.UserRoles.IgnoreQueryFilters(["tenant"]).CountAsync());
 
             // A missing session schema cannot be silently created by the Web host.
-            await db.Database.ExecuteSqlRawAsync(database.Provider == DatabaseProvider.PostgreSql
-                ? "DROP TABLE public.foundation_bff_sessions;"
-                : "DROP TABLE dbo.FoundationBffSessions;");
             var missingSessions = await Assert.ThrowsAsync<InvalidOperationException>(BuildHostAsync);
             Assert.Contains("session schema", missingSessions.Message);
             await Assert.ThrowsAsync<InvalidOperationException>(BuildHostAsync);
