@@ -72,6 +72,11 @@ public sealed partial class ProviderContractTests
             db.ChangeTracker.Clear();
             Assert.Equal(MediaPurpose.General, (await db.Media.AsNoTracking().SingleAsync(m => m.Id == generic.Id)).Purpose);
 
+            var releaseWriter = new AvatarRetentionReleaseWriter(db, owner);
+            Assert.False(await releaseWriter.MarkReleasedAsync(oldId, new(actor, tenant), default));
+            Assert.False(await releaseWriter.MarkReleasedAsync(retained, new(Guid.NewGuid(), tenant), default));
+            Assert.False(await releaseWriter.MarkReleasedAsync(retained, new(actor, Guid.NewGuid()), default));
+            Assert.False(await releaseWriter.MarkReleasedAsync(generic.Id, new(actor, tenant), default));
             var candidates = new AvatarRetentionCandidateReader(db);
             var now = DateTime.UtcNow;
             Assert.Empty(await candidates.ListAsync(now, 10));

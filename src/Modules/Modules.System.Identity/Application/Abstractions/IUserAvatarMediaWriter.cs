@@ -5,6 +5,11 @@ public interface IUserAvatarMediaWriter
 {
     Task<Guid> PrepareAsync(Guid userId, Guid tenantId, byte[] input, string? contentType,
         CancellationToken cancellationToken);
+
+    // Only call after a definitive no-bind or successful replacement; best
+    // effort, never throw a maintenance failure over a known Identity outcome.
+    Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId,
+        CancellationToken cancellationToken);
 }
 
 public sealed class UserAvatarMediaRejectedException : Exception

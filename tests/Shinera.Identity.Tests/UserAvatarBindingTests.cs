@@ -1,3 +1,5 @@
+using Application.Shared.Exceptions;
+using Modules.System.Identity.Application.Features.Users.Commands;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -51,6 +53,27 @@ public sealed class UserAvatarBindingTests
         current.InitializeTenant(user.Id, tenantId, [tenantId], [tenantId], tenantId);
         Assert.IsType<ForbidHttpResult>(await endpoint.UserAvatar(current, db, media, user.Id, new DefaultHttpContext(), default));
         Assert.Equal(2, media.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Disabled_legacy_dispatch_cannot_bind_arbitrary_avatar_ids()
+    {
+        var id = Guid.NewGuid();
+        var create = new UserCreateCommand
+        {
+            Username = "fixture", Password = "fixture", Firstname = "Test",
+            Lastname = "User", Email = "fixture@example.test", Avatar = id
+        };
+        var update = new UserUpdateCommand
+        {
+            Id = Guid.NewGuid(), Username = "fixture", Password = "fixture",
+            Firstname = "Test", Lastname = "User", Email = "fixture@example.test", Avatar = id
+        };
+        // Rejection occurs before touching mapping, database or credentials.
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+            new UserCreateCommandHandler(null!, null!, null!).Handle(create, default));
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+            new UserUpdateCommandHandler(null!, null!, null!).Handle(update, default));
     }
 
     private sealed class RecordingAvatarReader : IUserAvatarMediaReader

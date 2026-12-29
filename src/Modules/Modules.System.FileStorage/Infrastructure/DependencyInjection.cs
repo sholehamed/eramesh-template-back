@@ -23,6 +23,7 @@ namespace Modules.System.FileStorage.Infrastructure
             services.AddScoped<IMediaRepository, MediaRepository>();
             services.AddScoped<IImageProcessor, SkiaSharpImageProcessor>();
             services.AddScoped<IAvatarMediaWriter, AvatarMediaWriter>();
+            services.AddScoped<IAvatarMediaReleaseWriter, AvatarRetentionReleaseWriter>();
             services.AddScoped<IVideoProcessor, FfmpegVideoProcessor>();
             services.AddSingleton<ITempFileWorkspace, TempFileWorkspace>();
             services.AddScoped<IMediaProcessingJob, MediaProcessingJob>();

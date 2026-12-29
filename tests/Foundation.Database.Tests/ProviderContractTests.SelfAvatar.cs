@@ -1,4 +1,7 @@
 using Application.Shared.Exceptions;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
 using Infrastructure.Shared.Persistence.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Modules.System.FileStorage.Infrastructure.MediaProcessing;
@@ -59,7 +62,11 @@ public sealed partial class ProviderContractTests
             await using var db = new IdentityDbContext(scopedOptions.Options, current);
             var owners = new IdentityMediaOwnerContext(current);
             var repository = new MediaRepository(mediaDb);
-            var bridge = new IdentityUserAvatarMediaWriter(new AvatarMediaWriter(repository, owners), owners);
+            var releases = new AvatarRetentionReleaseWriter(mediaDb, owners);
+            IdentityUserAvatarMediaWriter Bridge(IdentityDbContext identity) =>
+                new(new AvatarMediaWriter(repository, owners), owners, releases, identity,
+                    NullLogger<IdentityUserAvatarMediaWriter>.Instance);
+            var bridge = Bridge(db);
             var writer = new ObservedAvatarPreparation(bridge);
             var png = CreateAvatarFixture(64, 64, SKEncodedImageFormat.Png);
             Task<TenantSelfProfileWriter.AvatarBinding?> Read() =>
@@ -68,13 +75,17 @@ public sealed partial class ProviderContractTests
                 TenantSelfProfileWriter.ReplaceAvatarAsync(current, db, writer, input, "image/png", version, default);
             Task<Guid?> Persisted() => setup.Users.AsNoTracking().Where(u => u.Id == actor.Id)
                 .Select(u => u.ImageId).SingleAsync();
-            async Task ChangeAccount(Action<User> change)
+            async Task ChangeAccount(Action<User> change, Guid? id = null)
             {
                 await using var independent = new IdentityDbContext(identityOptions.Options, new TenantContext());
-                var row = await independent.Users.SingleAsync(u => u.Id == actor.Id);
+                var target = id ?? actor.Id;
+                var row = await independent.Users.SingleAsync(u => u.Id == target);
                 change(row);
                 await independent.SaveChangesAsync();
             }
+
+            Task<DateTime?> Released(Guid id) => mediaDb.Media.AsNoTracking().Where(m => m.Id == id)
+                .Select(m => m.AvatarReleasedAtUtc).SingleAsync();
 
             var before = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(await Read());
             Assert.True(before.Profile.CanEdit);
@@ -113,6 +124,9 @@ public sealed partial class ProviderContractTests
             await preview!.Content.DisposeAsync();
             Assert.Null(await reader.OpenThumbnailAsync(firstId, foreign.Id, other.Id, default));
             Assert.Equal(1, writer.Calls);
+            Assert.False(await bridge.TryReleaseTerminalAsync(actor.Id, tenant.Id, firstId, default));
+            Assert.False(await bridge.TryReleaseTerminalAsync(foreign.Id, other.Id, firstId, default));
+            Assert.Null(await Released(firstId));
 
             await Assert.ThrowsAsync<TenantMemberProfileConflictException>(() => Replace(before.Profile.Version, png));
             Assert.Equal(1, writer.Calls);
@@ -126,6 +140,8 @@ public sealed partial class ProviderContractTests
             await Assert.ThrowsAsync<TenantMemberProfileConflictException>(() => Replace(first.Profile.Version, png));
             Assert.Equal(firstId, await Persisted());
             Assert.Equal(2, await mediaDb.Media.CountAsync());
+            Assert.NotNull(await Released(writer.LastPreparedId!.Value));
+            Assert.Null(await Released(firstId));
             var latest = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(await Read());
             Assert.Equal("Concurrent", latest.Profile.FirstName);
             writer.AfterPrepare = null;
@@ -135,17 +151,53 @@ public sealed partial class ProviderContractTests
             Assert.Equal(newId, await Persisted());
             Assert.Equal("Concurrent", replacement.Profile.FirstName);
             Assert.Equal(3, await mediaDb.Media.CountAsync());
+            var firstRelease = Assert.IsType<DateTime>(await Released(firstId));
+            Assert.False(await bridge.TryReleaseTerminalAsync(actor.Id, tenant.Id, firstId, default));
+            Assert.Equal(firstRelease, await Released(firstId));
+            Assert.Null(await Released(newId));
+
+            // Historical cross-tenant references, even on an inactive user,
+            // are sufficient to retain the superseded avatar.
+            await ChangeAccount(u => { u.ImageId = newId; u.IsActive = false; }, foreign.Id);
+            var third = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(
+                await Replace(replacement.Profile.Version, png));
+            var thirdId = Assert.IsType<Guid>(third.MediaId);
+            Assert.Equal(thirdId, await Persisted());
+            Assert.Null(await Released(newId));
+            Assert.False(await bridge.TryReleaseTerminalAsync(actor.Id, tenant.Id, newId, default));
+            await ChangeAccount(u => u.ImageId = null, foreign.Id);
+
+            // Simulate a lost commit response after the real DB has committed.
+            // Neither previous nor new ID may be released on this uncertain result.
+            var ambiguousOptions = new DbContextOptionsBuilder<IdentityDbContext>(scopedOptions.Options)
+                .AddInterceptors(new LoseAvatarCommitResponse());
+            Guid ambiguousId;
+            await using (var ambiguousDb = new IdentityDbContext(ambiguousOptions.Options, current))
+            {
+                var ambiguousWriter = new ObservedAvatarPreparation(Bridge(ambiguousDb));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    TenantSelfProfileWriter.ReplaceAvatarAsync(current, ambiguousDb, ambiguousWriter,
+                        png, "image/png", third.Profile.Version, default));
+                ambiguousId = Assert.IsType<Guid>(ambiguousWriter.LastPreparedId);
+            }
+            Assert.Equal(ambiguousId, await Persisted());
+            Assert.Null(await Released(ambiguousId));
+            Assert.Null(await Released(thirdId));
+            var afterAmbiguous = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(await Read());
+            Assert.Equal(ambiguousId, afterAmbiguous.MediaId);
 
             // A live disable during preparation cannot bind even when the
             // request's earlier writable scope is still present.
             writer.AfterPrepare = () => ChangeAccount(u => u.IsActive = false);
-            Assert.Null(await Replace(replacement.Profile.Version, png));
+            Assert.Null(await Replace(afterAmbiguous.Profile.Version, png));
             Assert.Null(await Read());
-            Assert.Equal(newId, await Persisted());
-            Assert.Equal(4, await mediaDb.Media.CountAsync());
-            Assert.Equal(12, await mediaDb.MediaBinaries.CountAsync());
+            Assert.Equal(ambiguousId, await Persisted());
+            Assert.NotNull(await Released(writer.LastPreparedId!.Value));
+            Assert.Null(await Released(ambiguousId));
+            Assert.Equal(6, await mediaDb.Media.CountAsync());
+            Assert.Equal(18, await mediaDb.MediaBinaries.CountAsync());
             var audit = await TenantMemberAuditReader.ReadAsync(setup, tenant.Id, 1, actor.Id);
-            Assert.Equal(2, audit.Items.Count(e => e.Action == "update" &&
+            Assert.Equal(4, audit.Items.Count(e => e.Action == "update" &&
                 e.ActorUserId == actor.Id && e.TargetUserId == actor.Id));
             Assert.Null(await setup.Users.AsNoTracking().Where(u => u.Id == foreign.Id)
                 .Select(u => u.ImageId).SingleAsync());
@@ -157,17 +209,29 @@ public sealed partial class ProviderContractTests
         }
     }
 
+    private sealed class LoseAvatarCommitResponse : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Synthetic lost avatar commit response.");
+    }
+
     private sealed class ObservedAvatarPreparation(IUserAvatarMediaWriter inner) : IUserAvatarMediaWriter
     {
         public int Calls { get; private set; }
+        public Guid? LastPreparedId { get; private set; }
         public Func<Task>? AfterPrepare { get; set; }
         public async Task<Guid> PrepareAsync(Guid userId, Guid tenantId, byte[] input, string? contentType,
             CancellationToken cancellationToken)
         {
             Calls++;
             var id = await inner.PrepareAsync(userId, tenantId, input, contentType, cancellationToken);
+            LastPreparedId = id;
             if (AfterPrepare is not null) await AfterPrepare();
             return id;
         }
+
+        public Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId, CancellationToken cancellationToken)
+            => inner.TryReleaseTerminalAsync(userId, tenantId, mediaId, cancellationToken);
     }
 }
