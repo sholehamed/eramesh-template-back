@@ -1,3 +1,8 @@
+using System.Data.Common;
+using Infrastructure.Shared.Persistence;
+using Hangfire;
+using Hangfire.States;
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using EraMesh.Deployment;
 using Microsoft.AspNetCore.Identity;
 using Modules.System.Identity.Domain.Entities;
@@ -60,6 +65,13 @@ public sealed partial class ProviderContractTests
             Assert.Empty(await identity.Database.GetAppliedMigrationsAsync());
             Assert.Empty(await media.Database.GetAppliedMigrationsAsync());
 
+            values["Identity:Bff:Enabled"] = "true";
+            await Assert.ThrowsAsync<InvalidOperationException>(() => DeploymentMigrationRunner.RunAsync(Config(true)));
+            values[database.Provider == DatabaseProvider.PostgreSql
+                ? "Identity:Bff:PostgreSql:Enabled" : "Identity:Bff:SqlServer:Enabled"] = "true";
+            await Assert.ThrowsAsync<InvalidOperationException>(() => DeploymentMigrationRunner.RunAsync(Config(true)));
+            Assert.Empty(await identity.Database.GetAppliedMigrationsAsync());
+            values["ConnectionStrings:BffSessions"] = configurationConnection.ConnectionString;
             var first = await DeploymentMigrationRunner.RunAsync(Config(true));
             Assert.True(first.IdentityApplied > 0);
             Assert.True(first.MediaApplied > 0);
@@ -69,8 +81,25 @@ public sealed partial class ProviderContractTests
             Assert.Empty(await identity.Tenants.AsNoTracking().ToListAsync());
             Assert.Empty(await media.Media.AsNoTracking().ToListAsync());
 
+            // An independently configured runtime opens the installed schema
+            // without any schema preparation, and sees no worker or job.
+            await using var sessionConnection = (DbConnection)database.CreateConnection();
+            await sessionConnection.OpenAsync();
+            await BffStorageSchema.VerifyAsync(sessionConnection, database.Provider, default);
+            await MediaJobStorage.VerifySchemaAsync(sessionConnection, database.Provider, default);
+            await sessionConnection.CloseAsync();
+            var jobs = MediaJobStorage.Create(database, prepareSchema: false);
+            var statistics = jobs.GetMonitoringApi().GetStatistics();
+            Assert.Equal(0, statistics.Servers);
+            Assert.Equal(0, statistics.Enqueued);
+            var job = new BackgroundJobClient(jobs).Create(
+                Hangfire.Common.Job.FromExpression(() => ExecuteStorageProbe()), new EnqueuedState());
+            Assert.False(string.IsNullOrWhiteSpace(job));
+
             var repeated = await DeploymentMigrationRunner.RunAsync(Config(false));
             Assert.Equal(first, repeated);
+            using (var read = jobs.GetConnection())
+                Assert.Equal("Enqueued", read.GetStateData(job).Name);
 
             // The schema-only mode above did not seed anything. Bootstrap
             // validates explicit initial credentials before touching core rows.
