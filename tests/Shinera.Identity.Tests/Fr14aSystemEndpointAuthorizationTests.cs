@@ -112,11 +112,14 @@ public sealed class Fr14aSystemEndpointAuthorizationTests
             "roles", "ROLES.READ");
         Assert.True(await Allowed(db, principal, requirement, false));
         Assert.False(await Allowed(db, principal, requirement, true));
+        var always = new SystemFeatureEndpointPermissionRequirement("roles", "ROLES.READ", enforceAlways: true);
+        Assert.False(await Allowed(db, principal, always, false));
 
         // A grant comes from the live database, never a JWT permission claim.
         db.RolePermissions.Add(new RolePermission(masterId, role.Id, permission.Id));
         await SaveFixtureAsync(db);
         Assert.True(await Allowed(db, principal, requirement, true));
+        Assert.True(await Allowed(db, principal, always, false));
 
         db.UserPermissions.Add(new UserPermission(Guid.NewGuid())
         {
@@ -125,6 +128,7 @@ public sealed class Fr14aSystemEndpointAuthorizationTests
         });
         await SaveFixtureAsync(db);
         Assert.False(await Allowed(db, principal, requirement, true));
+        Assert.False(await Allowed(db, principal, always, false));
 
         // The fixture's TenantContext has no read scope, so the global tenant
         // query filter hides this seeded System override from ordinary queries.

@@ -345,7 +345,8 @@ public static class FeatureEndpointMetadataExtensions
         string key,
         string resourceCode,
         string permissionCode,
-        string title)
+        string title,
+        bool enforceAlways = false)
         where TBuilder : IEndpointConventionBuilder
     {
         var resource = resourceCode.ToLowerInvariant();
@@ -358,7 +359,7 @@ public static class FeatureEndpointMetadataExtensions
         // The existing group-level SystemAdministrator policy remains.
         endpoint.RequireAuthorization(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
             .RequireAuthenticatedUser()
-            .AddRequirements(new SystemFeatureEndpointPermissionRequirement(resource, permission))
+            .AddRequirements(new SystemFeatureEndpointPermissionRequirement(resource, permission, enforceAlways))
             .Build());
         return endpoint;
     }

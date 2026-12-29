@@ -1,6 +1,7 @@
 ﻿using Application.Shared.Abstractions.Messaging;
 using Application.Shared.Models;
 using Modules.System.Identity.Application.Features.Users.Queries;
+using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Identity.Web.Util;
 using Modules.System.Identity.Domain.Entities;
 
@@ -15,6 +16,7 @@ public class Users : EndpointGroupBase
 
             .MapPost(UserPagedList, "pagedList", configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.PAGED", "users", "USERS.READ", "List users"))
             .MapGet(UserGetById, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.DETAIL", "users", "USERS.READ", "User details"))
+            .MapGet(UserAvatar, "{id:guid}/avatar", configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.AVATAR", "users", "USERS.READ", "User avatar thumbnail", enforceAlways: true))
             .MapGet(IsUsernameTaken, "isUserNameTaken", configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.USERNAME-CHECK", "users", "USERS.READ", "Check username"))
             .MapPost(UserCreate, configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.CREATE", "users", "USERS.CREATE", "Create user"))
             .MapPut(UserUpdate, "{id}", configure: e => e.WithFeatureEndpoint("SYSTEM.USERS.UPDATE", "users", "USERS.UPDATE", "Update user"))
@@ -112,6 +114,38 @@ public class Users : EndpointGroupBase
     {
         var res = await sender.Query(parameter, cancellationToken);
         return TypedResults.Ok(res);
+    }
+
+    // The existing SystemAdministrator group plus the always-enforced USERS.READ
+    // grant authorizes this narrow entity view, not arbitrary media access.
+    public async Task<IResult> UserAvatar([FromServices] ITenantContext current,
+        [FromServices] IIdentityDbContext db, [FromServices] IUserAvatarMediaReader media,
+        Guid id, HttpContext http, CancellationToken cancellationToken)
+    {
+        http.Response.Headers["Cache-Control"] = "no-store";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        if (!current.IsSystemContext || !current.IsSuperAdmin || current.IsFilterDisabled ||
+            current.UserId is not Guid actor || actor == Guid.Empty)
+            return TypedResults.Forbid();
+
+        // Same tenant-user population as UserPagedList/UserGetById. The client
+        // supplies a user ID only; ownership and actual image binding are read
+        // from the database, never inferred from an arbitrary file ID.
+        var binding = await db.Users.AsNoTracking()
+            .Where(u => u.Id == id && u.UserType == UserType.Tenant &&
+                u.TenantId.HasValue && u.TenantId != Guid.Empty &&
+                u.ImageId.HasValue && u.ImageId != Guid.Empty)
+            .Select(u => new { u.Id, TenantId = u.TenantId!.Value, MediaId = u.ImageId!.Value })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (binding is null)
+            return TypedResults.NotFound();
+
+        var result = await media.OpenThumbnailAsync(binding.MediaId, binding.Id,
+            binding.TenantId, cancellationToken);
+        if (result is null)
+            return TypedResults.NotFound();
+
+        return Results.File(result.Content, result.ContentType, enableRangeProcessing: false);
     }
 
     public async Task<Results<Ok<UserGetByIdDto>, NotFound>> UserGetById([FromServices] IDispatcher sender, Guid id, CancellationToken cancellationToken = default)

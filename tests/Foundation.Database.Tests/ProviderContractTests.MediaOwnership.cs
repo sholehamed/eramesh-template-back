@@ -11,6 +11,7 @@ using Modules.System.FileStorage.Domain.Entities;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Migrations.PostgreSql;
 using Xunit;
+using Server.Media;
 
 namespace Foundation.Database.Tests;
 
@@ -123,6 +124,35 @@ public sealed partial class ProviderContractTests
                 new MediaOwnerScope(Guid.NewGuid(), tenantId)));
             Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Thumbnail, tenantOwner));
             Assert.Empty(db.ChangeTracker.Entries());
+
+            // The Identity bridge is thumbnail-only, target-owner only, raster-only.
+            var thumbnail = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTrsAAAAASUVORK5CYII=");
+            await repository.AddBinaryAsync(MediaBinary.Create(Guid.NewGuid(), tenant.Id,
+                MediaVariantType.Thumbnail, "thumb.png", "image/png", ".png", thumbnail));
+            await repository.AddBinaryAsync(MediaBinary.Create(Guid.NewGuid(), system.Id,
+                MediaVariantType.Thumbnail, "thumb.png", "image/png", ".png", thumbnail));
+            var unsafeMedia = Media.CreateOwned(Guid.NewGuid(), "unsafe.svg", "image/svg+xml",
+                1, MediaType.Image, ownerId, tenantId);
+            unsafeMedia.AddBinary(MediaBinary.Create(Guid.NewGuid(), unsafeMedia.Id, MediaVariantType.Thumbnail,
+                "unsafe.svg", "image/svg+xml", ".svg", [1]));
+            await repository.AddAsync(unsafeMedia);
+            await repository.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var avatars = new IdentityUserAvatarMediaReader(repository);
+            var allowed = await avatars.OpenThumbnailAsync(tenant.Id, ownerId, tenantId, default);
+            Assert.NotNull(allowed);
+            await using (var stream = allowed!.Content)
+            {
+                Assert.Equal("image/png", allowed.ContentType);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                Assert.Equal(thumbnail, buffer.ToArray());
+            }
+            Assert.Null(await avatars.OpenThumbnailAsync(oldId, ownerId, tenantId, default));
+            Assert.Null(await avatars.OpenThumbnailAsync(system.Id, ownerId, tenantId, default));
+            Assert.Null(await avatars.OpenThumbnailAsync(tenant.Id, Guid.NewGuid(), tenantId, default));
+            Assert.Null(await avatars.OpenThumbnailAsync(tenant.Id, ownerId, Guid.NewGuid(), default));
+            Assert.Null(await avatars.OpenThumbnailAsync(unsafeMedia.Id, ownerId, tenantId, default));
 
             using var invalidConnection = database.CreateConnection();
             // The database rejects impossible shapes independently of domain code.
