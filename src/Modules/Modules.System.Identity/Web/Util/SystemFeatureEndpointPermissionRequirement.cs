@@ -15,10 +15,11 @@ namespace Modules.System.Identity.Web.Util;
 /// It is never enough merely to attach descriptive FeatureEndpointMetadata.
 /// </summary>
 public sealed class SystemFeatureEndpointPermissionRequirement(
-    string resourceCode, string permissionCode) : IAuthorizationRequirement
+    string resourceCode, string permissionCode, bool enforceAlways = false) : IAuthorizationRequirement
 {
     public string ResourceCode { get; } = resourceCode;
     public string PermissionCode { get; } = permissionCode;
+    public bool EnforceAlways { get; } = enforceAlways;
 
     // Reject invented, moved or cross-resource permission codes, including
     // ones which happen to exist in an unrelated persisted database row.
@@ -46,7 +47,7 @@ public sealed class SystemFeatureEndpointPermissionHandler(
         // definitions. Rollout remains OFF in normal builds until approved
         // Master SQL inventory, Registry Apply and grants are independently
         // reviewed; a code merge cannot silently activate the stricter policy.
-        if (!configuration.GetValue<bool>(
+        if (!requirement.EnforceAlways && !configuration.GetValue<bool>(
             "Identity:PlatformPermissions:EnforcePermissionEndpoints"))
         {
             context.Succeed(requirement);
