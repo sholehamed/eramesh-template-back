@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="FFMpegCore" />
     <PackageReference Include="Hangfire" />
     <PackageReference Include="Hangfire.SqlServer" />
@@ -19,6 +20,10 @@
     </PackageReference>
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Shinera.Identity.Tests" />
   </ItemGroup>
 
   <ItemGroup>
