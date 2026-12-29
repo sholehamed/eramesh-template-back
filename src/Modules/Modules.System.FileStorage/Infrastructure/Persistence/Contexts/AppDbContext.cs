@@ -48,12 +48,16 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 $"({purpose} = 1 AND {ownerKind} = 2 AND {mediaType} = 1 AND {status} = 2 AND " +
                 $"({released} IS NULL OR {released} >= {created}))"));
 
-            // Until the mixed-mode reader, writer and retention lifecycle are
-            // complete, prohibit object-backed rows even through direct SQL.
-            // Historical Data is retained; no storage locator is inferred.
+            // Object-backed reads require a retained relational copy for now.
+            // Shape only: the reader additionally requires a verified journal,
+            // canonical locator and actual remote content verification.
+            var length = Database.IsNpgsql() ? "octet_length" : "DATALENGTH";
             modelBuilder.Entity<MediaBinary>().ToTable("MediaBinary", table => table.HasCheckConstraint(
                 "CK_MediaBinary_RelationalStorage",
-                $"{Q("StorageProvider")} = 0 AND {Q("StorageLocator")} IS NULL"));
+                $"({Q("StorageProvider")} = 0 AND {Q("StorageLocator")} IS NULL) OR " +
+                $"({Q("StorageProvider")} = 1 AND {Q("StorageLocator")} IS NOT NULL AND {Q("StorageLocator")} <> '' AND " +
+                $"{Q("ContentSha256")} IS NOT NULL AND {Q("ContentSha256")} <> '' AND " +
+                $"{Q("FileSize")} > 0 AND {Q("FileSize")} <= 16777216 AND {length}({Q("Data")}) = {Q("FileSize")})"));
 
             // Write-ahead identity is durable even if the source disappears.
             // Verification is a first readback fact, not an external publication flag.

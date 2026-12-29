@@ -25,16 +25,22 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
         public Task<MediaDownloadResult?> OpenDownloadStreamAsync(
             Guid mediaId, MediaVariantType variantType, MediaOwnerScope owner,
             CancellationToken cancellationToken = default) =>
-            OpenCoreAsync(mediaId, variantType, owner, null, cancellationToken);
+            OpenCoreAsync(mediaId, variantType, owner, null, null, cancellationToken);
+
+        // Route selection is provider-neutral; recheck the selected relational
+        // row by ID, never silently serve a different duplicate variant.
+        internal Task<MediaDownloadResult?> OpenSelectedRelationalAsync(Guid mediaId, MediaVariantType variantType,
+            MediaOwnerScope owner, Guid binaryId, CancellationToken cancellationToken) =>
+            OpenCoreAsync(mediaId, variantType, owner, binaryId, null, cancellationToken);
 
         // A reservation must open the exact binary ID, never the first matching variant.
         internal Task<MediaDownloadResult?> OpenReservedSourceAsync(MediaObjectWriteIntent intent,
             CancellationToken cancellationToken = default) =>
             OpenCoreAsync(intent.MediaId, intent.VariantType,
-                new MediaOwnerScope(intent.OwnerUserId, intent.OwnerTenantId), intent, cancellationToken);
+                new MediaOwnerScope(intent.OwnerUserId, intent.OwnerTenantId), intent.Id, intent, cancellationToken);
 
         private async Task<MediaDownloadResult?> OpenCoreAsync(Guid mediaId, MediaVariantType variantType,
-            MediaOwnerScope owner, MediaObjectWriteIntent? intent, CancellationToken cancellationToken)
+            MediaOwnerScope owner, Guid? selectedId, MediaObjectWriteIntent? intent, CancellationToken cancellationToken)
         {
             if (mediaId == Guid.Empty || owner.UserId == Guid.Empty || owner.TenantId == Guid.Empty)
                 return null;
@@ -71,6 +77,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                       AND m."OwnerKind" = @OwnerKind AND m."OwnerUserId" = @OwnerUserId
                       AND m."AvatarReleasedAtUtc" IS NULL
                       AND b."StorageProvider" = 0 AND b."StorageLocator" IS NULL
+                      AND (@SelectedId IS NULL OR b."Id" = @SelectedId)
                       AND (@BinaryId IS NULL OR (b."Id" = @BinaryId AND b."FileSize" = @ContentLength
                            AND b."ContentSha256" = @ContentSha256 AND m."ProcessingStatus" = @Ready))
                       AND (m."OwnerTenantId" = @OwnerTenantId OR (m."OwnerTenantId" IS NULL AND @OwnerTenantId IS NULL))
@@ -83,6 +90,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                       AND m.OwnerKind = @OwnerKind AND m.OwnerUserId = @OwnerUserId
                       AND m.AvatarReleasedAtUtc IS NULL
                       AND b.StorageProvider = 0 AND b.StorageLocator IS NULL
+                      AND (@SelectedId IS NULL OR b.Id = @SelectedId)
                       AND (@BinaryId IS NULL OR (b.Id = @BinaryId AND b.FileSize = @ContentLength
                            AND b.ContentSha256 = @ContentSha256 AND m.ProcessingStatus = @Ready))
                       AND (m.OwnerTenantId = @OwnerTenantId OR (m.OwnerTenantId IS NULL AND @OwnerTenantId IS NULL))
@@ -95,6 +103,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                 AddParameter(command, "@OwnerUserId", DbType.Guid, owner.UserId);
                 AddParameter(command, "@OwnerTenantId", DbType.Guid, (object?)owner.TenantId ?? DBNull.Value);
 
+                AddParameter(command, "@SelectedId", DbType.Guid, (object?)selectedId ?? DBNull.Value);
                 AddParameter(command, "@BinaryId", DbType.Guid, (object?)intent?.Id ?? DBNull.Value);
                 AddParameter(command, "@ContentLength", DbType.Int64, (object?)intent?.ContentLength ?? DBNull.Value);
                 AddParameter(command, "@ContentSha256", DbType.String, (object?)intent?.ContentSha256 ?? DBNull.Value);
