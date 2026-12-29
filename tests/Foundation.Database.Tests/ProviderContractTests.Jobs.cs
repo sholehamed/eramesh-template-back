@@ -3,6 +3,8 @@ using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Migrations.PostgreSql;
 using Modules.System.FileStorage;
@@ -29,12 +31,18 @@ public sealed partial class ProviderContractTests
 
         var services = new ServiceCollection();
         services.AddLogging();
+        // AddHangfire installs a process-global log provider that captures
+        // ILoggerFactory. This fixture has no logging sinks; use the shared
+        // non-disposable factory instead of leaving later standalone Migrator
+        // tests with a reference to a disposed service container.
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddScoped<global::Application.Shared.Abstractions.ICurrentUser>(_ =>
             new SecurityFixtureUser(Guid.Empty, Guid.Empty));
         services.AddMediaStorage(config, typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
         await using var container = services.BuildServiceProvider();
         await using var scope = container.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var previousActivator = JobActivator.Current;
         try
         {
             // The production module's DI selects the exact migration assembly
@@ -72,6 +80,9 @@ public sealed partial class ProviderContractTests
         }
         finally
         {
+            // The real worker has already stopped. Do not retain the
+            // fixture's disposed service scope in Hangfire's global activator.
+            JobActivator.Current = previousActivator;
             db.ChangeTracker.Clear();
             await db.Database.EnsureDeletedAsync();
         }

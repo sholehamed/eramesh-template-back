@@ -28,7 +28,7 @@ try
     var result = bootstrap
         ? await DeploymentMigrationRunner.BootstrapAsync(configuration, cancellation.Token)
         : await DeploymentMigrationRunner.RunAsync(configuration, cancellation.Token);
-    Console.WriteLine($"{(bootstrap ? "Schema and core seed" : "Schema migration")} complete: Identity={result.IdentityApplied}, Media={result.MediaApplied} applied migrations.");
+    Console.WriteLine($"{(bootstrap ? "Schema and core seed" : "Schema migration")} complete: Identity={result.IdentityApplied}, Media={result.MediaApplied} applied migrations; Hangfire prepared; configured BFF schema prepared.");
     return 0;
 }
 catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

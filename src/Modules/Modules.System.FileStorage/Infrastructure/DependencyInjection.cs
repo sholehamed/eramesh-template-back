@@ -1,6 +1,5 @@
 ﻿using Hangfire;
 using Microsoft.EntityFrameworkCore;
-using Hangfire.PostgreSql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Infrastructure.Shared;
@@ -27,13 +26,7 @@ namespace Modules.System.FileStorage.Infrastructure
             services.AddSingleton<ITempFileWorkspace, TempFileWorkspace>();
             services.AddScoped<IMediaProcessingJob, MediaProcessingJob>();
             services.AddHangfire(config =>
-            {
-                if (database.Provider == DatabaseProvider.PostgreSql)
-                    config.UsePostgreSqlStorage(options =>
-                        options.UseNpgsqlConnection(database.GetPostgreSqlConnectionString()));
-                else
-                    config.UseSqlServerStorage(database.GetSqlServerConnectionString());
-            });
+                config.UseStorage(MediaJobStorage.Create(database, prepareSchema: true)));
 
             services.AddHangfireServer();
             return services;

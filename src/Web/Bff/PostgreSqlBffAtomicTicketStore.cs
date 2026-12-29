@@ -1,3 +1,4 @@
+using Infrastructure.Shared.Persistence;
 using Infrastructure.Shared.Observability;
 using System.Data;
 using System.Globalization;
@@ -283,41 +284,7 @@ public sealed class PostgreSqlBffSchemaStartupGuard(string connectionString) : I
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("""
-            SELECT
-                (SELECT count(*) FROM pg_catalog.pg_attribute
-                    WHERE attrelid = to_regclass('public.foundation_bff_sessions')
-                      AND attnum > 0 AND NOT attisdropped
-                      AND (attname, atttypid) IN (
-                          ('session_key', 'varchar'::regtype),
-                          ('subject_id', 'uuid'::regtype),
-                          ('ticket_ciphertext', 'bytea'::regtype),
-                          ('created_utc', 'timestamptz'::regtype),
-                          ('expires_utc', 'timestamptz'::regtype),
-                          ('absolute_expires_utc', 'timestamptz'::regtype),
-                          ('revoked_utc', 'timestamptz'::regtype),
-                          ('revision', 'bigint'::regtype))) = 8
-                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
-                    WHERE conrelid = to_regclass('public.foundation_bff_sessions')
-                      AND conname = 'pk_foundation_bff_sessions'
-                      AND contype = 'p' AND convalidated)
-                AND (SELECT count(*) FROM pg_catalog.pg_constraint
-                    WHERE conrelid = to_regclass('public.foundation_bff_sessions')
-                      AND contype = 'c' AND convalidated
-                      AND conname IN ('ck_foundation_bff_expiry',
-                                      'ck_foundation_bff_revocation',
-                                      'ck_foundation_bff_subject')) = 3
-                AND (SELECT count(*) FROM pg_catalog.pg_index i
-                    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-                    WHERE i.indrelid = to_regclass('public.foundation_bff_sessions')
-                      AND i.indisvalid AND i.indisready
-                      AND c.relname IN ('ix_foundation_bff_cleanup',
-                                        'ix_foundation_bff_subject_active')) = 2;
-            """, connection);
-        if (await SourceOwnedSqlTrace.ExecuteScalarAsync(command, cancellationToken) is not true)
-            throw new InvalidOperationException(
-                "BFF PostgreSQL session schema/constraints are absent or unvalidated. " +
-                "Deploy and verify src/Web/Bff/PostgreSqlBffSessionStore.sql before enabling BFF.");
+        await BffStorageSchema.VerifyAsync(connection, DatabaseProvider.PostgreSql, cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

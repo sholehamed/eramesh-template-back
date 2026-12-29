@@ -1,3 +1,4 @@
+using Infrastructure.Shared.Persistence;
 using Infrastructure.Shared.Observability;
 using System.Data;
 using System.Globalization;
@@ -303,48 +304,7 @@ public sealed class SqlServerBffSchemaStartupGuard(string connectionString) : IH
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("""
-            SELECT CASE WHEN
-                OBJECT_ID(N'dbo.FoundationBffSessions', N'U') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'SessionKey') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'TicketCiphertext') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'CreatedUtc') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'ExpiresUtc') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'AbsoluteExpiresUtc') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'RevokedUtc') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'Revision') IS NOT NULL
-                AND COL_LENGTH(N'dbo.FoundationBffSessions', N'SubjectId') IS NOT NULL
-                AND EXISTS (
-                    SELECT 1 FROM sys.key_constraints
-                    WHERE parent_object_id = OBJECT_ID(N'dbo.FoundationBffSessions')
-                        AND name = N'PK_FoundationBffSessions' AND type = 'PK')
-                AND EXISTS (
-                    SELECT 1 FROM sys.check_constraints
-                    WHERE parent_object_id = OBJECT_ID(N'dbo.FoundationBffSessions')
-                        AND name = N'CK_FoundationBffSessions_Expiry'
-                        AND is_disabled = 0 AND is_not_trusted = 0)
-                AND EXISTS (
-                    SELECT 1 FROM sys.check_constraints
-                    WHERE parent_object_id = OBJECT_ID(N'dbo.FoundationBffSessions')
-                        AND name = N'CK_FoundationBffSessions_Revocation'
-                        AND is_disabled = 0 AND is_not_trusted = 0)
-                AND EXISTS (
-                    SELECT 1 FROM sys.check_constraints
-                    WHERE parent_object_id = OBJECT_ID(N'dbo.FoundationBffSessions')
-                        AND name = N'CK_FoundationBffSessions_Subject'
-                        AND is_disabled = 0 AND is_not_trusted = 0)
-                AND EXISTS (
-                    SELECT 1 FROM sys.indexes
-                    WHERE object_id = OBJECT_ID(N'dbo.FoundationBffSessions')
-                        AND name = N'IX_FoundationBffSessions_Subject_Active'
-                        AND is_disabled = 0)
-                THEN 1 ELSE 0 END;
-            """, connection);
-        var result = Convert.ToInt32(await SourceOwnedSqlTrace.ExecuteScalarAsync(command, cancellationToken));
-        if (result != 1)
-            throw new InvalidOperationException(
-                "BFF SQL Server session schema/constraints are absent, disabled or untrusted. " +
-                "Deploy and verify src/Web/Bff/SqlServerBffSessionStore.sql before enabling BFF.");
+        await BffStorageSchema.VerifyAsync(connection, DatabaseProvider.SqlServer, cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

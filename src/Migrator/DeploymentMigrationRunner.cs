@@ -1,3 +1,4 @@
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Infrastructure.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -30,7 +31,13 @@ public static class DeploymentMigrationRunner
         if (string.IsNullOrWhiteSpace(configuration["Database:Provider"]))
             throw new InvalidOperationException("Database:Provider is required for the deployment migrator.");
         var database = DatabaseConfiguration.Read(configuration);
+        var bff = BffStorageSchema.ReadConfiguration(configuration, requireRelational: true);
         await using var connection = await DeploymentMigrationLock.AcquireAsync(database, cancellationToken);
+        // Distinct lock resource: BFF may use the same physical database
+        // or a separately provisioned session database.
+        await using var bffConnection = bff is { } sessions
+            ? await DeploymentMigrationLock.AcquireBffAsync(sessions.Provider, sessions.ConnectionString, cancellationToken)
+            : null;
 
         var identityOptions = new DbContextOptionsBuilder<IdentityDbContext>();
         database.ConfigureContext(identityOptions, "Identity", typeof(IdentityDbContext),
@@ -59,6 +66,17 @@ public static class DeploymentMigrationRunner
 
         await VerifyCurrentLedgerAsync(identity, cancellationToken);
         await VerifyCurrentLedgerAsync(media, cancellationToken);
+        if (bffConnection is not null)
+            await BffStorageSchema.ApplyAsync(bffConnection, database.Provider, cancellationToken);
+
+        // The pinned Hangfire installer owns its provider-specific DDL and
+        // connections. No worker/host starts in the deployment process.
+        cancellationToken.ThrowIfCancellationRequested();
+        var jobs = MediaJobStorage.Create(database, prepareSchema: true);
+        await MediaJobStorage.VerifySchemaAsync(connection, database.Provider, cancellationToken);
+        _ = jobs.GetMonitoringApi().GetStatistics();
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (bootstrap)
             await DeploymentCoreSeed.RunAsync(configuration, connection, cancellationToken);
 

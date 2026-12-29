@@ -7,4 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Application.Shared\Application.Shared.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../Web/Bff/SqlServerBffSessionStore.sql" LogicalName="Foundation.Bff.SqlServerSchema.sql" />
+    <EmbeddedResource Include="../../Web/Bff/PostgreSqlBffSessionStore.sql" LogicalName="Foundation.Bff.PostgreSqlSchema.sql" />
+  </ItemGroup>
 </Project>
