@@ -7,6 +7,7 @@ namespace Modules.System.FileStorage.Application.Abstraction.Interfaces
     {
         Task AddAsync(Media media, CancellationToken cancellationToken = default);
         Task<Media?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+        Task<bool> IsOwnedByAsync(Guid id, MediaOwnerScope owner, CancellationToken cancellationToken = default);
         Task<MediaBinary?> GetBinaryAsync(Guid mediaId, MediaVariantType variantType, CancellationToken cancellationToken = default);
         Task AddBinaryAsync(MediaBinary binary, CancellationToken cancellationToken = default);
         Task DeleteVariantsAsync(Guid mediaId, params MediaVariantType[] variants);

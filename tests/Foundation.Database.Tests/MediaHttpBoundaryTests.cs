@@ -156,6 +156,7 @@ public sealed class MediaHttpBoundaryTests
 
         public Task AddAsync(Media media, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Media?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> IsOwnedByAsync(Guid id, MediaOwnerScope owner, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<MediaBinary?> GetBinaryAsync(Guid mediaId, MediaVariantType variantType, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddBinaryAsync(MediaBinary binary, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteVariantsAsync(Guid mediaId, params MediaVariantType[] variants) => throw new NotSupportedException();

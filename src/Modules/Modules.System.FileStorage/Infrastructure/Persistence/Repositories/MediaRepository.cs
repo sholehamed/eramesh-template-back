@@ -29,6 +29,21 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         }
 
+        // Metadata-only exact-owner predicate. No binary materialization and no
+        // administrator, unassigned or cross-tenant fallback.
+        public Task<bool> IsOwnedByAsync(Guid id, MediaOwnerScope owner,
+            CancellationToken cancellationToken = default)
+        {
+            if (id == Guid.Empty || owner.UserId == Guid.Empty || owner.TenantId == Guid.Empty)
+                return Task.FromResult(false);
+
+            var kind = owner.TenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser;
+            return _context.Media.AsNoTracking().AnyAsync(m =>
+                m.Id == id && m.OwnerKind == kind &&
+                m.OwnerUserId == owner.UserId && m.OwnerTenantId == owner.TenantId,
+                cancellationToken);
+        }
+
         public Task<MediaBinary?> GetBinaryAsync(Guid mediaId, MediaVariantType variantType, CancellationToken cancellationToken = default)
         {
             return _context.MediaBinaries
