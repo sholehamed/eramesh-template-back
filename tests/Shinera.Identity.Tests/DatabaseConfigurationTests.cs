@@ -36,7 +36,6 @@ public sealed class DatabaseConfigurationTests
             ("ConnectionStrings:Application", "Host=postgres;Database=sample;Username=test;Password=fixture"));
         var database = DatabaseConfiguration.Read(config);
         Assert.Equal(DatabaseProvider.PostgreSql, database.Provider);
-        Assert.Throws<NotSupportedException>(database.EnsureApplicationSupported);
         Assert.Throws<InvalidOperationException>(() => database.GetSqlServerConnectionString());
         Assert.Equal("sample", new NpgsqlConnectionStringBuilder(database.GetPostgreSqlConnectionString()).Database);
         using var connection = Assert.IsType<NpgsqlConnection>(database.CreateConnection());

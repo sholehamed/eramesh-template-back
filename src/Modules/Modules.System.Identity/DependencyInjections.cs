@@ -306,7 +306,10 @@ namespace Modules.System.Identity
             // Before authorization, also observes endpoint-level Forbid() responses.
             app.UseMiddleware<PlatformDeniedAccessAuditMiddleware>();
             app.UseAuthorization();
-            DbSeeder.SeedAsync(app.Services).GetAwaiter().GetResult();
+            if (app.Environment.IsDevelopment())
+                DbSeeder.SeedAsync(app.Services).GetAwaiter().GetResult();
+            else
+                DbSeeder.VerifyDeploymentReadyAsync(app.Services).GetAwaiter().GetResult();
             // Stop BEFORE endpoint registration/serving any requests if a
             // Production operator turned granular enforcement ON without a
             // reviewed fixed-Master inventory, schema and DB target. No auto-

@@ -25,15 +25,17 @@ namespace Server
             if (builder.Configuration["Tenant:WorkspaceBaseDomain"] is not null)
                 builder.Configuration["Tenant:WorkspaceBaseDomain"] = product.WorkspaceBaseDomain;
             builder.Services.AddSingleton(product);
-            // Fail closed on invalid or not-yet-supported provider before storage registrations.
-            DatabaseConfiguration.Read(builder.Configuration).EnsureApplicationSupported();
+            // Both providers are composed below. Deployed hosts start only
+            // after read-only migration/seed/job/session checks.
+            _ = DatabaseConfiguration.Read(builder.Configuration);
 
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
             builder.Services.AddOpenApi();
             builder.Services.AddAntiforgery();
             builder.Services.AddMediaStorage(builder.Configuration,
-                typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+                typeof(MediaPostgreSqlContextFactory).Assembly.FullName,
+                prepareSchema: builder.Environment.IsDevelopment());
             builder.Services.AddIdentityModule(builder.Configuration, builder.Environment,
                 typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
             builder.Services.AddConfiguredBffAtomicTicketStore(builder.Configuration);
@@ -107,6 +109,8 @@ namespace Server
             }
 
             app.UseIdentityModule(configuration);
+            if (!app.Environment.IsDevelopment())
+                BffStorageSchema.VerifyConfiguredAsync(configuration).GetAwaiter().GetResult();
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
 

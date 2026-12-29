@@ -100,16 +100,6 @@ public sealed class DatabaseConfiguration
         return new DatabaseConfiguration(provider, legacy.ConnectionString);
     }
 
-    // Infrastructure can be exercised on either provider independently.
-    // The full application remains fail-closed until all mandatory adapters and
-    // migrations are ready; never silently register SQL Server for PostgreSQL.
-    public void EnsureApplicationSupported()
-    {
-        if (Provider == DatabaseProvider.PostgreSql)
-            throw new NotSupportedException(
-                "PostgreSql application startup is not enabled yet; provider-specific migrations, session storage and job storage are required.");
-    }
-
     public IDbConnection CreateConnection() => Provider switch
     {
         DatabaseProvider.PostgreSql => new NpgsqlConnection(_connectionString),

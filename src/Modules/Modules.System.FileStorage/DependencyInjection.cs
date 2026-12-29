@@ -12,16 +12,19 @@ namespace Modules.System.FileStorage
     public static class DependencyInjection
     {
         public static IServiceCollection AddMediaStorage(this IServiceCollection services, IConfiguration configuration,
-            string? postgreSqlMigrationsAssembly = null)
+            string? postgreSqlMigrationsAssembly = null, bool prepareSchema = false)
         {
-            services.AddMediaStorageInfra(configuration, postgreSqlMigrationsAssembly);
+            services.AddMediaStorageInfra(configuration, postgreSqlMigrationsAssembly, prepareSchema);
             services.AddMediaStorageAppServices();
             services.AddBaseApiServices();
             return services;
         }
         public static WebApplication UseMediaStorage(this WebApplication app, IConfiguration configuration)
         {
-            app.Services.InitilizeDb();
+            if (app.Environment.IsDevelopment())
+                app.Services.InitilizeDb();
+            else
+                app.Services.VerifyDeployedStorageAsync().GetAwaiter().GetResult();
             app.UseStaticFiles();
             app.MapFallbackToFile("index.html");
             // Hangfire exposes job payloads and administrative mutations. Keep

@@ -54,8 +54,8 @@ public static class DeploymentMigrationRunner
 
         // Validate both ledgers before any schema change. An older image must
         // never claim success against a database with unknown newer migrations.
-        await VerifyKnownLedgerAsync(identity, cancellationToken);
-        await VerifyKnownLedgerAsync(media, cancellationToken);
+        await MigrationLedger.VerifyKnownAsync(identity, cancellationToken);
+        await MigrationLedger.VerifyKnownAsync(media, cancellationToken);
         var allowCutover = configuration.GetValue<bool>(
             "Identity:PlatformPermissions:AllowCodeUniquenessMigration");
         await DbSeeder.EnsureDeploymentMigrationAllowedAsync(identity, allowCutover, cancellationToken);
@@ -64,8 +64,8 @@ public static class DeploymentMigrationRunner
             allowCodeUniquenessMigration: allowCutover, ct: cancellationToken);
         await media.Database.MigrateAsync(cancellationToken: cancellationToken);
 
-        await VerifyCurrentLedgerAsync(identity, cancellationToken);
-        await VerifyCurrentLedgerAsync(media, cancellationToken);
+        await MigrationLedger.VerifyCurrentAsync(identity, cancellationToken);
+        await MigrationLedger.VerifyCurrentAsync(media, cancellationToken);
         if (bffConnection is not null)
             await BffStorageSchema.ApplyAsync(bffConnection, database.Provider, cancellationToken);
 
@@ -83,24 +83,5 @@ public static class DeploymentMigrationRunner
         return new DeploymentMigrationResult(
             (await identity.Database.GetAppliedMigrationsAsync(cancellationToken)).Count(),
             (await media.Database.GetAppliedMigrationsAsync(cancellationToken)).Count());
-    }
-
-    private static async Task VerifyKnownLedgerAsync(DbContext db, CancellationToken ct)
-    {
-        var known = db.Database.GetMigrations().ToArray();
-        var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
-        // An applied history must be a prefix of this assembly, not merely
-        // a subset (which could hide a missing earlier migration).
-        if (known.Length == 0 ||
-            !known.Take(applied.Length).SequenceEqual(applied, StringComparer.Ordinal))
-            throw new InvalidOperationException(
-                "The database migration ledger does not match the deployed assembly.");
-    }
-
-    private static async Task VerifyCurrentLedgerAsync(DbContext db, CancellationToken ct)
-    {
-        await VerifyKnownLedgerAsync(db, ct);
-        if ((await db.Database.GetPendingMigrationsAsync(ct)).Any())
-            throw new InvalidOperationException("Deployment migration left pending migrations.");
     }
 }
