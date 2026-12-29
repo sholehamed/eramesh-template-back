@@ -18,8 +18,10 @@ namespace Infrastructure.Shared
             var database = DatabaseConfiguration.Read(configuration);
             // The composition root supplies the provider-specific module assembly.
             // Legacy callers without a PostgreSQL migration assembly remain fail-closed.
-            if (string.IsNullOrWhiteSpace(postgreSqlMigrationsAssembly))
-                database.EnsureApplicationSupported();
+            if (database.Provider == DatabaseProvider.PostgreSql &&
+                string.IsNullOrWhiteSpace(postgreSqlMigrationsAssembly))
+                throw new NotSupportedException(
+                    "PostgreSql requires an explicit provider-specific migrations assembly.");
 
             services.AddScoped<ISaveChangesInterceptor, AuditableEntityInterceptor>();
             services.AddScoped<ISaveChangesInterceptor, DispatchDomainEventsInterceptor>();

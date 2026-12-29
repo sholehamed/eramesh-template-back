@@ -1,4 +1,6 @@
+using Infrastructure.Shared;
 using Infrastructure.Shared.Persistence;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -47,6 +49,18 @@ public sealed class DatabaseConfigurationTests
         database.ConfigureContext(options, "Probe", typeof(ProbeContext), typeof(ProbeContext).Assembly.FullName);
         using var db = new ProbeContext(options.Options);
         Assert.Equal("Npgsql.EntityFrameworkCore.PostgreSQL", db.Database.ProviderName);
+    }
+
+    [Fact]
+    public void PostgreSql_module_without_its_migrations_assembly_still_fails_before_registration()
+    {
+        var config = Config(("Database:Provider", "PostgreSql"),
+            ("ConnectionStrings:Application", "Host=postgres;Database=sample;Username=test;Password=fixture"));
+        var services = new ServiceCollection();
+        var error = Assert.Throws<NotSupportedException>(() =>
+            services.AddBaseInfrastructureServices<ProbeContext>(config, "Probe"));
+        Assert.Contains("migrations assembly", error.Message);
+        Assert.Empty(services);
     }
 
     [Fact]
