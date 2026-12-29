@@ -70,7 +70,7 @@ public sealed class S3TransportIntegrationTests
         var replacementHash = Convert.ToHexString(SHA256.HashData(replacement));
         using (var source = new MemoryStream(replacement, writable: false))
         {
-            var conflict = await Assert.ThrowsAsync<AmazonS3Exception>(() =>
+            var conflict = await Assert.ThrowsAnyAsync<AmazonS3Exception>(() =>
                 reader.PutVerifiedAsync(address, source, replacement.LongLength, replacementHash, ct));
             Assert.Equal(HttpStatusCode.PreconditionFailed, conflict.StatusCode);
         }
@@ -80,10 +80,12 @@ public sealed class S3TransportIntegrationTests
             Assert.Equal(bytes, unchanged.ToArray());
         }
 
+        // The SDK raises specialized subclasses (e.g. NoSuchKeyException).
+        // Accept its exception hierarchy but continue asserting the HTTP status.
         // No fallback across owner/variant keys or to unverified bytes.
         var other = MediaObjectAddress.Create(new MediaOwnerScope(owner.UserId, Guid.NewGuid()),
             media, binary, MediaVariantType.Original);
-        var missing = await Assert.ThrowsAsync<AmazonS3Exception>(() =>
+        var missing = await Assert.ThrowsAnyAsync<AmazonS3Exception>(() =>
             reader.CopyVerifiedAsync(other, Stream.Null, bytes.LongLength, hash, ct));
         Assert.Contains(missing.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.Forbidden });
         await Assert.ThrowsAsync<IOException>(() =>
@@ -93,7 +95,7 @@ public sealed class S3TransportIntegrationTests
 
         using (var deniedClient = S3MediaObjectStore.FromConfiguration(Config("incorrect-fixture-secret")))
         {
-            var denied = await Assert.ThrowsAsync<AmazonS3Exception>(() =>
+            var denied = await Assert.ThrowsAnyAsync<AmazonS3Exception>(() =>
                 deniedClient.CopyVerifiedAsync(address, Stream.Null, bytes.LongLength, hash, ct));
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         }
