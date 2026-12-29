@@ -10,6 +10,7 @@ using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Infrastructure.MediaProcessing;
 using Modules.System.FileStorage.Infrastructure.Services;
 using Modules.System.FileStorage.Infrastructure.Persistence.Repositories;
+using Modules.System.FileStorage.Infrastructure.Persistence.Content;
 namespace Modules.System.FileStorage.Infrastructure
 {
     internal static class DependencyInjection
@@ -20,7 +21,9 @@ namespace Modules.System.FileStorage.Infrastructure
             var database = DatabaseConfiguration.Read(configuration);
             services.AddBaseInfrastructureServices<AppDbContext>(configuration, "mediastorage",
                 postgreSqlMigrationsAssembly: postgreSqlMigrationsAssembly);
-            services.AddScoped<IMediaRepository, MediaRepository>();
+            services.AddScoped<IMediaContentReader>(sp => new RelationalMediaContentReader(sp.GetRequiredService<AppDbContext>()));
+            services.AddScoped<IMediaRepository>(sp => new MediaRepository(
+                sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IMediaContentReader>()));
             services.AddScoped<IImageProcessor, SkiaSharpImageProcessor>();
             services.AddScoped<IAvatarMediaStore, AvatarMediaStore>();
             services.AddScoped<IAvatarMediaWriter, AvatarMediaWriter>();
