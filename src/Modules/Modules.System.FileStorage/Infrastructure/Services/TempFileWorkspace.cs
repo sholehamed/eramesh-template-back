@@ -4,23 +4,25 @@ namespace Modules.System.FileStorage.Infrastructure.Services
 {
     public class TempFileWorkspace : ITempFileWorkspace
     {
-        private readonly string _rootPath;
-
-        public TempFileWorkspace()
-        {
-            _rootPath = Path.Combine(Path.GetTempPath(), "myapp-media");
-            Directory.CreateDirectory(_rootPath);
-        }
-
         public string CreateWorkspace(Guid mediaId)
         {
-            var path = Path.Combine(_rootPath, mediaId.ToString("N"));
-            Directory.CreateDirectory(path);
-            return path;
+            // Create a unique attempt directory even for concurrent/retried jobs
+            // processing the same media. On Unix the runtime creates this
+            // temporary directory with owner-only permissions.
+            return Directory.CreateTempSubdirectory($"eramesh-media-{mediaId:N}-").FullName;
         }
 
         public string GetFilePath(string workspace, string fileName)
         {
+            // The caller supplies a leaf name, never a path. Reject separators
+            // on both platforms, including Windows separators on Linux.
+            if (string.IsNullOrWhiteSpace(fileName) ||
+                fileName is "." or ".." ||
+                fileName.Contains('/') || fileName.Contains('\\') ||
+                fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                Path.IsPathRooted(fileName))
+                throw new ArgumentException("Expected a file name, not a path.", nameof(fileName));
+
             return Path.Combine(workspace, fileName);
         }
 
