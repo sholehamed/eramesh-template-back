@@ -1,5 +1,6 @@
 ﻿using Application.Shared.Abstractions.Messaging;
 using FluentValidation;
+using Application.Shared.Exceptions;
 using Hangfire;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.FileStorage.Domain.Common;
@@ -32,26 +33,33 @@ namespace Modules.System.FileStorage.Application.Features.UploadMedia
     {
         private readonly IMediaRepository _mediaRepository;
         private readonly IBackgroundJobClient _backgroundJobClient;
+        private readonly IMediaOwnerContext _ownerContext;
 
         public UploadMediaCommandHandler(
             IMediaRepository mediaRepository,
-            IBackgroundJobClient backgroundJobClient)
+            IBackgroundJobClient backgroundJobClient,
+            IMediaOwnerContext ownerContext)
         {
             _mediaRepository = mediaRepository;
             _backgroundJobClient = backgroundJobClient;
+            _ownerContext = ownerContext;
         }
 
         public async Task<Guid> Handle(UploadMediaCommand request, CancellationToken cancellationToken)
         {
+            var owner = _ownerContext.GetWriteOwner();
+            if (owner is null || owner.UserId == Guid.Empty || owner.TenantId == Guid.Empty)
+                throw new ForbiddenAccessException();
+
             var mediaId = Guid.CreateVersion7();
             var mediaType = DetectMediaType(request.ContentType, request.FileName);
 
-            var media = Media.Create(
+            var media = Media.CreateOwned(
                 mediaId,
                 request.FileName,
                 request.ContentType,
                 request.Data.LongLength,
-                mediaType);
+                mediaType, owner.UserId, owner.TenantId);
 
             var originalBinary = MediaBinary.Create(
                 Guid.NewGuid(),

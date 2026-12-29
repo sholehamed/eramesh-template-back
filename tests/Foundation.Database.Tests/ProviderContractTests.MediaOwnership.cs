@@ -60,8 +60,11 @@ public sealed partial class ProviderContractTests
             Assert.Equal(bytes, await db.MediaBinaries.AsNoTracking().Where(x => x.MediaId == oldId)
                 .Select(x => x.Data).SingleAsync());
 
-            var system = Media.CreateOwned(Guid.NewGuid(), "sys.bin", "application/octet-stream", 1, MediaType.File, ownerId, null);
-            var tenant = Media.CreateOwned(Guid.NewGuid(), "tenant.bin", "application/octet-stream", 1, MediaType.File, ownerId, tenantId);
+            var system = Media.CreateOwned(Guid.NewGuid(), "sys.bin", "application/octet-stream", bytes.LongLength, MediaType.File, ownerId, null);
+            var tenant = Media.CreateOwned(Guid.NewGuid(), "tenant.bin", "application/octet-stream", bytes.LongLength, MediaType.File, ownerId, tenantId);
+            foreach (var media in new[] { system, tenant })
+                media.AddBinary(MediaBinary.Create(Guid.NewGuid(), media.Id, MediaVariantType.Original,
+                    "owned.bin", "application/octet-stream", ".bin", bytes));
             db.Media.AddRange(system, tenant);
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
@@ -78,7 +81,7 @@ public sealed partial class ProviderContractTests
             Assert.Throws<ArgumentException>(() => Media.CreateOwned(Guid.NewGuid(), "x.bin",
                 "application/octet-stream", 1, MediaType.File, Guid.Empty, null));
             Assert.Throws<ArgumentException>(() => Media.CreateOwned(Guid.NewGuid(), "x.bin",
-                "application/octet-stream", 1, MediaType.File, ownerId, Guid.Empty));
+                "application/octet-stream", bytes.LongLength, MediaType.File, ownerId, Guid.Empty));
 
             // Exercise the same metadata-only predicate on both real engines.
             db.ChangeTracker.Clear();
@@ -96,6 +99,29 @@ public sealed partial class ProviderContractTests
             Assert.False(await repository.IsOwnedByAsync(Guid.NewGuid(), tenantOwner));
             Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(Guid.Empty, tenantId)));
             Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(ownerId, Guid.Empty)));
+            Assert.Empty(db.ChangeTracker.Entries());
+
+            // The raw byte query itself must enforce scope, not only its HTTP caller.
+            foreach (var (id, owner) in new[] { (system.Id, systemOwner), (tenant.Id, tenantOwner) })
+            {
+                await using var result = await repository.OpenDownloadStreamAsync(id, MediaVariantType.Original, owner);
+                Assert.NotNull(result);
+                Assert.Equal(bytes.LongLength, result!.ContentLength);
+                Assert.Equal("owned.bin", result.FileName);
+                using var buffer = new MemoryStream();
+                await result.Content.CopyToAsync(buffer);
+                Assert.Equal(bytes, buffer.ToArray());
+                await result.DisposeAsync(); // caller cleanup can be repeated safely
+            }
+            Assert.Null(await repository.OpenDownloadStreamAsync(oldId, MediaVariantType.Original, tenantOwner));
+            Assert.Null(await repository.OpenDownloadStreamAsync(oldId, MediaVariantType.Original, systemOwner));
+            Assert.Null(await repository.OpenDownloadStreamAsync(system.Id, MediaVariantType.Original, tenantOwner));
+            Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original, systemOwner));
+            Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original,
+                new MediaOwnerScope(ownerId, Guid.NewGuid())));
+            Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original,
+                new MediaOwnerScope(Guid.NewGuid(), tenantId)));
+            Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Thumbnail, tenantOwner));
             Assert.Empty(db.ChangeTracker.Entries());
 
             using var invalidConnection = database.CreateConnection();

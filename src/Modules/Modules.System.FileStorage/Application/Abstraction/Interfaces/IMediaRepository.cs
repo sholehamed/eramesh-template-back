@@ -15,6 +15,7 @@ namespace Modules.System.FileStorage.Application.Abstraction.Interfaces
         Task<MediaDownloadResult?> OpenDownloadStreamAsync(
        Guid mediaId,
        MediaVariantType variantType,
+       MediaOwnerScope owner,
        CancellationToken cancellationToken = default);
     }
     public sealed class MediaDownloadResult : IAsyncDisposable

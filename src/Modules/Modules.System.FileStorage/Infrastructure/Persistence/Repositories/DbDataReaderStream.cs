@@ -1,19 +1,20 @@
-﻿using Microsoft.Data.SqlClient;
+﻿using System.Data.Common;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
 {
-    internal sealed class SqlDataReaderStream : Stream
+    internal sealed class DbDataReaderStream : Stream
     {
         private readonly Stream _inner;
-        private readonly SqlDataReader _reader;
-        private readonly SqlCommand _command;
-        private readonly SqlConnection _connection;
+        private readonly DbDataReader _reader;
+        private readonly DbCommand _command;
+        private readonly DbConnection _connection;
+        private bool _disposed;
 
-        public SqlDataReaderStream(
+        public DbDataReaderStream(
             Stream inner,
-            SqlDataReader reader,
-            SqlCommand command,
-            SqlConnection connection)
+            DbDataReader reader,
+            DbCommand command,
+            DbConnection connection)
         {
             _inner = inner;
             _reader = reader;
@@ -45,22 +46,39 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !_disposed)
             {
-                _inner.Dispose();
-                _reader.Dispose();
-                _command.Dispose();
-                _connection.Dispose();
+                _disposed = true;
+                try { _inner.Dispose(); }
+                finally
+                {
+                    try { _reader.Dispose(); }
+                    finally
+                    {
+                        try { _command.Dispose(); }
+                        finally { _connection.Dispose(); }
+                    }
+                }
             }
             base.Dispose(disposing);
         }
 
         public override async ValueTask DisposeAsync()
         {
-            await _inner.DisposeAsync();
-            await _reader.DisposeAsync();
-            await _command.DisposeAsync();
-            await _connection.DisposeAsync();
+            if (!_disposed)
+            {
+                _disposed = true;
+                try { await _inner.DisposeAsync(); }
+                finally
+                {
+                    try { await _reader.DisposeAsync(); }
+                    finally
+                    {
+                        try { await _command.DisposeAsync(); }
+                        finally { await _connection.DisposeAsync(); }
+                    }
+                }
+            }
             await base.DisposeAsync();
         }
     }
