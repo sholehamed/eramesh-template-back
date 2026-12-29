@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using EraMesh.Deployment;
 using Hangfire;
 using Infrastructure.Shared.Persistence;
@@ -46,7 +47,10 @@ public sealed partial class ProviderContractTests
             ["Identity:Bff:Authority"] = "https://runtime.example.test",
             ["Identity:Bff:ClientId"] = "runtime-browser",
             ["Identity:Bff:ClientSecret"] = "synthetic-runtime-browser-secret-0123456789",
-            ["Identity:Bff:RedirectUris:0"] = "https://runtime.example.test/signin-oidc"
+            ["Identity:Bff:RedirectUris:0"] = "https://runtime.example.test/signin-oidc",
+            ["ReverseProxy:KnownProxies:0"] = "10.10.0.7",
+            // Production must never honor this local-only exception.
+            ["Identity:AllowInsecureHttpForE2E"] = "true"
         };
         IConfiguration Config() => new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         var options = new DbContextOptionsBuilder<IdentityDbContext>();
@@ -77,6 +81,17 @@ public sealed partial class ProviderContractTests
                 var app = builder.Build();
                 try
                 {
+                    // TestServer has no real socket peer. Set a synthetic immediate
+                    // peer before the real Web forwarding/authentication middleware.
+                    // This header exists only in this test fixture and is stripped.
+                    app.Use(next => async context =>
+                    {
+                        var trusted = context.Request.Headers["X-Fixture-Proxy-Peer"] == "trusted";
+                        context.Request.Headers.Remove("X-Fixture-Proxy-Peer");
+                        context.Connection.RemoteIpAddress = IPAddress.Parse(
+                            trusted ? "10.10.0.7" : "10.10.0.8");
+                        await next(context);
+                    });
                     app.RegisterApps(builder.Configuration);
                     return app;
                 }
@@ -142,6 +157,8 @@ public sealed partial class ProviderContractTests
                 await AssertProbeAsync("/health/live", HttpStatusCode.OK, "Healthy");
                 await AssertProbeAsync("/health/ready", HttpStatusCode.OK, "Healthy");
 
+                await AssertOidcDiscoveryBehindProxyAsync(client);
+
                 // Runtime drift: readiness must fail while liveness stays healthy.
                 // Repeated probes must not recreate a removed table or expose details.
                 await db.Database.ExecuteSqlRawAsync(database.Provider == DatabaseProvider.PostgreSql
@@ -178,6 +195,60 @@ public sealed partial class ProviderContractTests
             JobActivator.Current = previousActivator;
             await db.Database.EnsureDeletedAsync();
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task AssertOidcDiscoveryBehindProxyAsync(HttpClient client)
+    {
+        const string authority = "https://runtime.example.test";
+        HttpRequestMessage Request(string path, bool trusted)
+        {
+            // HTTP inside the gateway network, HTTPS outside. The actual
+            // Production pipeline must trust only the known proxy's scheme.
+            var request = new HttpRequestMessage(HttpMethod.Get, "http://runtime.example.test" + path);
+            request.Headers.Add("X-Fixture-Proxy-Peer", trusted ? "trusted" : "untrusted");
+            request.Headers.Add("X-Forwarded-For", "203.0.113.10");
+            request.Headers.Add("X-Forwarded-Proto", "https");
+            request.Headers.Add("X-Forwarded-Host", "forged.example.test");
+            return request;
+        }
+
+        using var discoveryRequest = Request("/.well-known/openid-configuration", trusted: true);
+        using var discovery = await client.SendAsync(discoveryRequest);
+        Assert.Equal(HttpStatusCode.OK, discovery.StatusCode);
+        Assert.Equal("application/json", discovery.Content.Headers.ContentType?.MediaType);
+        using var metadata = JsonDocument.Parse(await discovery.Content.ReadAsStringAsync());
+        var root = metadata.RootElement;
+        Assert.Equal(authority + "/", root.GetProperty("issuer").GetString());
+        var endpoints = new Dictionary<string, string>
+        {
+            ["authorization_endpoint"] = "/api/connect/authorize",
+            ["token_endpoint"] = "/api/system/Auth/login",
+            ["userinfo_endpoint"] = "/api/system/Auth/userinfo",
+            ["end_session_endpoint"] = "/api/system/Auth/logout",
+            ["revocation_endpoint"] = "/api/system/Auth/revoke",
+            ["jwks_uri"] = "/.well-known/jwks"
+        };
+        foreach (var endpoint in endpoints)
+            Assert.Equal(authority + endpoint.Value, root.GetProperty(endpoint.Key).GetString());
+
+        using var keysRequest = Request("/.well-known/jwks", trusted: true);
+        using var keys = await client.SendAsync(keysRequest);
+        Assert.Equal(HttpStatusCode.OK, keys.StatusCode);
+        using var jwks = JsonDocument.Parse(await keys.Content.ReadAsStringAsync());
+        var publicKeys = jwks.RootElement.GetProperty("keys").EnumerateArray().ToArray();
+        Assert.NotEmpty(publicKeys);
+        Assert.Contains(publicKeys, key => key.GetProperty("kty").GetString() == "RSA" &&
+            key.TryGetProperty("n", out _) && key.TryGetProperty("e", out _));
+        foreach (var key in publicKeys)
+            foreach (var secret in new[] { "d", "p", "q", "dp", "dq", "qi", "oth", "k" })
+                Assert.False(key.TryGetProperty(secret, out _));
+
+        foreach (var path in new[] { "/.well-known/openid-configuration", "/.well-known/jwks" })
+        {
+            using var spoofed = Request(path, trusted: false);
+            using var rejected = await client.SendAsync(spoofed);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         }
     }
 
