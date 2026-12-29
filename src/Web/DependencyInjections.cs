@@ -51,6 +51,7 @@ namespace Server
             builder.Services.AddScoped<IMediaOwnerContext, IdentityMediaOwnerContext>();
             builder.Services.AddScoped<IUserAvatarMediaReader, IdentityUserAvatarMediaReader>();
             builder.Services.AddScoped<IUserAvatarMediaWriter, IdentityUserAvatarMediaWriter>();
+            builder.Services.AddScoped<AvatarRetentionCleanup>();
             builder.Services.AddConfiguredBffAtomicTicketStore(builder.Configuration);
             builder.Services.AddBffAuthentication(builder.Configuration, builder.Environment);
             if (builder.Configuration.GetValue<bool>("Identity:Bff:Enabled"))
