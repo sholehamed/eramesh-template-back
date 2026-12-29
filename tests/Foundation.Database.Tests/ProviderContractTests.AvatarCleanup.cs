@@ -119,23 +119,39 @@ public sealed partial class ProviderContractTests
                     new AvatarRetentionCleanup(candidates, deletes, unavailable).RunBatchAsync(100));
             }
             Assert.Equal(7, await media.Media.CountAsync());
-            var first = await cleanup.RunBatchAsync(1);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => cleanup.RunCycleSliceAsync(1, 11));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => cleanup.RunCycleSliceAsync(0, 1));
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    cleanup.RunCycleSliceAsync(1, 1, ct: cancelled.Token));
+            }
+            var first = await cleanup.RunCycleSliceAsync(1, 1);
+            Assert.Equal(1, first.Batches);
             Assert.Equal(1, first.Scanned);
             Assert.Equal(1, first.Referenced);
             Assert.Equal(0, first.Deleted);
-            Assert.Equal(referenced, first.NextAfter!.MediaId);
-            var second = await cleanup.RunBatchAsync(1, first.NextAfter);
+            Assert.Equal(referenced, first.Next!.After.MediaId);
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                cleanup.RunCycleSliceAsync(1, 1, first.Next with { CutoffUtc = now }));
+            // Resuming an invocation after a crash uses the same durable input.
+            var second = await cleanup.RunCycleSliceAsync(1, 1, first.Next);
             Assert.Equal(1, second.Deleted);
-            var third = await cleanup.RunBatchAsync(1, second.NextAfter);
-            Assert.Equal(1, third.Deleted);
+            Assert.Equal(first.Next.CutoffUtc, second.Next!.CutoffUtc);
             // Equal timestamps must not skip the next ID, even after deleting
             // the prior page's last row. Provider ordering determines ID order.
-            Assert.Contains(second.NextAfter!.MediaId, new[] { free1, free2 });
-            Assert.Contains(third.NextAfter!.MediaId, new[] { free1, free2 });
-            Assert.NotEqual(second.NextAfter.MediaId, third.NextAfter.MediaId);
-            var end = await cleanup.RunBatchAsync(1, third.NextAfter);
-            Assert.Equal(0, end.Scanned);
-            Assert.Null(end.NextAfter);
+            var third = await cleanup.RunCycleSliceAsync(1, 2, second.Next);
+            Assert.Equal(1, third.Deleted);
+            Assert.Equal(2, third.Batches);
+            Assert.Null(third.Next);
+            Assert.Contains(second.Next.After.MediaId, new[] { free1, free2 });
+            // Replaying the previous cursor after successful deletion finds no
+            // remaining free row and never deletes the referenced leading page.
+            var replay = await cleanup.RunCycleSliceAsync(1, 2, second.Next);
+            Assert.Equal(0, replay.Scanned);
+            Assert.Equal(0, replay.Deleted);
+            Assert.Null(replay.Next);
             Assert.False(await deletes.DeleteAsync(freeCandidate, cutoff));
             Assert.Equal(5, await media.Media.CountAsync());
             Assert.Equal(12, await media.MediaBinaries.CountAsync());
@@ -150,6 +166,68 @@ public sealed partial class ProviderContractTests
             Assert.Equal(1, repeat.Referenced);
             Assert.Equal(0, repeat.Deleted);
             Assert.Null(repeat.NextAfter);
+
+            // A release can become eligible while an old cycle is paused.
+            // It must wait for the next cycle, not extend the saved cutoff.
+            var deferred = await Create();
+            using (var connection = mediaDatabase.CreateConnection())
+            {
+                await connection.ExecuteAsync(
+                    $"UPDATE {Q("Media")} SET {Q("CreatedAt")}=@Created, {Q("AvatarReleasedAtUtc")}=@Released WHERE {Q("Id")}=@Id",
+                    new { Id = deferred, Created = now.AddDays(-4), Released = now.AddHours(-25) });
+            }
+            var oldCycle = new AvatarRetentionCleanup.CycleCursor(now.AddDays(-2), first.Next.After);
+            var fixedCutoff = await cleanup.RunCycleSliceAsync(100, 2, oldCycle);
+            Assert.Equal(0, fixedCutoff.Deleted);
+            Assert.Null(fixedCutoff.Next);
+            Assert.True(await media.Media.AnyAsync(m => m.Id == deferred));
+            var newCycle = await cleanup.RunCycleSliceAsync(100, 2);
+            Assert.Equal(1, newCycle.Deleted);
+            Assert.Null(newCycle.Next);
+            Assert.False(await media.Media.AnyAsync(m => m.Id == deferred));
+
+            // Open a real provider sequential stream before terminal release.
+            // Simulate the retention age with fixture-only SQL while that
+            // stream is still open, then attempt normal reclaim concurrently.
+            // SQL Server may wait for the reader, PostgreSQL may finish first;
+            // both must preserve the already-open bytes and eventually reclaim.
+            var streamingId = await Create();
+            var download = await new MediaRepository(media).OpenDownloadStreamAsync(
+                streamingId, MediaVariantType.Original, new(actor.Id, tenant.Id), default);
+            Assert.NotNull(download);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<AvatarRetentionCleanup.BatchResult> ReleaseAndReclaim()
+            {
+                using var connection = mediaDatabase.CreateConnection();
+                began.TrySetResult();
+                await connection.ExecuteAsync(new CommandDefinition(
+                    $"UPDATE {Q("Media")} SET {Q("CreatedAt")}=@Created, {Q("AvatarReleasedAtUtc")}=@Released WHERE {Q("Id")}=@Id",
+                    new { Id = streamingId, Created = now.AddDays(-4), Released = now.AddDays(-2) },
+                    cancellationToken: timeout.Token));
+                return await cleanup.RunBatchAsync(100, ct: timeout.Token);
+            }
+            var reclaim = ReleaseAndReclaim();
+            try
+            {
+                await began.Task.WaitAsync(timeout.Token);
+                // Allow the independent provider command to contend without
+                // assuming that either engine must block or finish first.
+                await Task.WhenAny(reclaim, Task.Delay(150, timeout.Token));
+                using var actual = new MemoryStream();
+                await download!.Content.CopyToAsync(actual, timeout.Token);
+                Assert.Equal(png, actual.ToArray());
+            }
+            finally
+            {
+                await download!.DisposeAsync();
+                // Observe completion even on stream assertion failure.
+                await reclaim;
+            }
+            Assert.Equal(1, (await reclaim).Deleted);
+            Assert.False(await media.Media.AnyAsync(m => m.Id == streamingId));
+            Assert.False(await media.MediaBinaries.AnyAsync(b => b.MediaId == streamingId));
+            Assert.Null(await reader.OpenThumbnailAsync(streamingId, actor.Id, tenant.Id, default));
         }
         finally
         {
