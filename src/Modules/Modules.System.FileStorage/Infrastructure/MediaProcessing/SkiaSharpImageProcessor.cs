@@ -12,6 +12,13 @@ namespace Modules.System.FileStorage.Infrastructure.MediaProcessing
             if (originalBitmap == null)
                 throw new InvalidOperationException("Invalid image.");
 
+            return Task.FromResult(ProcessBitmap(originalBitmap, cancellationToken));
+        }
+
+        // Shared by the generic processor and the bounded avatar writer.
+        internal static ImageProcessResult ProcessBitmap(SKBitmap originalBitmap, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var width = originalBitmap.Width;
             var height = originalBitmap.Height;
 
@@ -29,13 +36,14 @@ namespace Modules.System.FileStorage.Infrastructure.MediaProcessing
             using var thumbData = thumbImage.Encode(SKEncodedImageFormat.Webp, 70);
             var thumbBytes = thumbData.ToArray();
 
-            return Task.FromResult(new ImageProcessResult
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ImageProcessResult
             {
                 OptimizedBytes = optimizedBytes,
                 ThumbnailBytes = thumbBytes,
                 Width = width,
                 Height = height
-            });
+            };
         }
 
         private static (int Width, int Height) ResizeKeepAspect(int width, int height, int maxWidth, int maxHeight)
