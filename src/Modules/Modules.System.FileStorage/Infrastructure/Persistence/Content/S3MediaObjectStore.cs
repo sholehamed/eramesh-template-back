@@ -41,15 +41,16 @@ internal sealed class S3MediaObjectStore : IDisposable
     private readonly IAmazonS3 _client;
     private readonly string _bucket;
     // Fingerprint detects endpoint/bucket/region changes across retries; no secrets.
-    internal string? DestinationFingerprint { get; private init; }
+    internal string? DestinationFingerprint { get; }
     private const int BufferSize = 64 * 1024;
 
-    internal S3MediaObjectStore(IAmazonS3 client, string bucket)
+    internal S3MediaObjectStore(IAmazonS3 client, string bucket, string? destinationFingerprint = null)
     {
         if (!ValidBucket(bucket))
             throw new ArgumentException("Invalid private object bucket.");
         _client = client;
         _bucket = bucket;
+        DestinationFingerprint = destinationFingerprint;
     }
 
     internal static S3MediaObjectStore FromConfiguration(IConfiguration configuration)
@@ -79,11 +80,8 @@ internal sealed class S3MediaObjectStore : IDisposable
             ForcePathStyle = true,
             MaxErrorRetry = 0
         });
-        return new S3MediaObjectStore(client, bucket!)
-        {
-            DestinationFingerprint = Convert.ToHexString(SHA256.HashData(
-                Encoding.UTF8.GetBytes($"{uri.AbsoluteUri}\n{bucket}\n{region}")))
-        };
+        return new S3MediaObjectStore(client, bucket!, Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes($"{uri.AbsoluteUri}\n{bucket}\n{region}"))));
     }
 
     private static bool ValidBucket(string? value) => value is not null &&
@@ -122,6 +120,22 @@ internal sealed class S3MediaObjectStore : IDisposable
 
         // Do not publish a locator based solely on a successful PUT or ETag.
         await CopyVerifiedAsync(address, Stream.Null, expectedLength, expectedSha256, cancellationToken);
+    }
+
+    // Only an explicit missing key permits a new conditional PUT. All other
+    // failures (including access denied, missing bucket and corrupt bytes) stop.
+    internal async Task<bool> TryConfirmAsync(MediaObjectAddress address, long expectedLength,
+        string expectedSha256, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await CopyVerifiedAsync(address, Stream.Null, expectedLength, expectedSha256, cancellationToken);
+            return true;
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound && ex.ErrorCode == "NoSuchKey")
+        {
+            return false;
+        }
     }
 
     // Destination MUST be a private spool (or Stream.Null), not HTTP response.

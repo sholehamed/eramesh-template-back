@@ -22,9 +22,19 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
 
     internal sealed class RelationalMediaContentReader(AppDbContext context) : IMediaContentReader
     {
-        public async Task<MediaDownloadResult?> OpenDownloadStreamAsync(
+        public Task<MediaDownloadResult?> OpenDownloadStreamAsync(
             Guid mediaId, MediaVariantType variantType, MediaOwnerScope owner,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default) =>
+            OpenCoreAsync(mediaId, variantType, owner, null, cancellationToken);
+
+        // A reservation must open the exact binary ID, never the first matching variant.
+        internal Task<MediaDownloadResult?> OpenReservedSourceAsync(MediaObjectWriteIntent intent,
+            CancellationToken cancellationToken = default) =>
+            OpenCoreAsync(intent.MediaId, intent.VariantType,
+                new MediaOwnerScope(intent.OwnerUserId, intent.OwnerTenantId), intent, cancellationToken);
+
+        private async Task<MediaDownloadResult?> OpenCoreAsync(Guid mediaId, MediaVariantType variantType,
+            MediaOwnerScope owner, MediaObjectWriteIntent? intent, CancellationToken cancellationToken)
         {
             if (mediaId == Guid.Empty || owner.UserId == Guid.Empty || owner.TenantId == Guid.Empty)
                 return null;
@@ -61,6 +71,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                       AND m."OwnerKind" = @OwnerKind AND m."OwnerUserId" = @OwnerUserId
                       AND m."AvatarReleasedAtUtc" IS NULL
                       AND b."StorageProvider" = 0 AND b."StorageLocator" IS NULL
+                      AND (@BinaryId IS NULL OR (b."Id" = @BinaryId AND b."FileSize" = @ContentLength
+                           AND b."ContentSha256" = @ContentSha256 AND m."ProcessingStatus" = @Ready))
                       AND (m."OwnerTenantId" = @OwnerTenantId OR (m."OwnerTenantId" IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b."Id" LIMIT 1
                     """
@@ -71,6 +83,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                       AND m.OwnerKind = @OwnerKind AND m.OwnerUserId = @OwnerUserId
                       AND m.AvatarReleasedAtUtc IS NULL
                       AND b.StorageProvider = 0 AND b.StorageLocator IS NULL
+                      AND (@BinaryId IS NULL OR (b.Id = @BinaryId AND b.FileSize = @ContentLength
+                           AND b.ContentSha256 = @ContentSha256 AND m.ProcessingStatus = @Ready))
                       AND (m.OwnerTenantId = @OwnerTenantId OR (m.OwnerTenantId IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b.Id
                     """;
@@ -80,6 +94,11 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                     (int)(owner.TenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser));
                 AddParameter(command, "@OwnerUserId", DbType.Guid, owner.UserId);
                 AddParameter(command, "@OwnerTenantId", DbType.Guid, (object?)owner.TenantId ?? DBNull.Value);
+
+                AddParameter(command, "@BinaryId", DbType.Guid, (object?)intent?.Id ?? DBNull.Value);
+                AddParameter(command, "@ContentLength", DbType.Int64, (object?)intent?.ContentLength ?? DBNull.Value);
+                AddParameter(command, "@ContentSha256", DbType.String, (object?)intent?.ContentSha256 ?? DBNull.Value);
+                AddParameter(command, "@Ready", DbType.Int32, (int)MediaProcessingStatus.Ready);
 
                 reader = await command.ExecuteReaderAsync(
                     CommandBehavior.SequentialAccess | CommandBehavior.SingleRow, cancellationToken);

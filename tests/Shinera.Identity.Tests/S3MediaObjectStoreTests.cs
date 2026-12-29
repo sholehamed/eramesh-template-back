@@ -100,6 +100,22 @@ public sealed class S3MediaObjectStoreTests
         Assert.Equal(calls, client.GetCalls);
     }
 
+    [Fact]
+    public async Task Reconcile_allows_only_explicit_missing_key_and_rejects_other_failures()
+    {
+        var client = new ScriptedClient();
+        using var store = new S3MediaObjectStore(client, "private-fixtures");
+        var address = Address();
+        Assert.True(await store.TryConfirmAsync(address, Bytes.LongLength, Hash));
+        client.GetException = new AmazonS3Exception("Missing key") { StatusCode = HttpStatusCode.NotFound, ErrorCode = "NoSuchKey" };
+        Assert.False(await store.TryConfirmAsync(address, Bytes.LongLength, Hash));
+        client.GetException = new AmazonS3Exception("Missing bucket") { StatusCode = HttpStatusCode.NotFound, ErrorCode = "NoSuchBucket" };
+        await Assert.ThrowsAsync<AmazonS3Exception>(() => store.TryConfirmAsync(address, Bytes.LongLength, Hash));
+        client.GetException = new AmazonS3Exception("Access denied") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "AccessDenied" };
+        await Assert.ThrowsAsync<AmazonS3Exception>(() => store.TryConfirmAsync(address, Bytes.LongLength, Hash));
+        Assert.Equal(0, client.PutCalls);
+    }
+
     private static IConfiguration Config(string endpoint) => new ConfigurationBuilder().AddInMemoryCollection(
         new Dictionary<string, string?>
         {
@@ -119,6 +135,7 @@ public sealed class S3MediaObjectStoreTests
         public PutObjectRequest? Put { get; private set; }
         public GetObjectRequest? Get { get; private set; }
         public AmazonS3Exception? PutException { get; set; }
+        public AmazonS3Exception? GetException { get; set; }
         public HttpStatusCode PutStatus { get; set; } = HttpStatusCode.OK;
         public HttpStatusCode GetStatus { get; set; } = HttpStatusCode.OK;
         public byte[] Body { get; set; } = Bytes;
@@ -137,6 +154,8 @@ public sealed class S3MediaObjectStoreTests
         {
             GetCalls++;
             Get = request;
+            if (GetException is not null)
+                return Task.FromException<GetObjectResponse>(GetException);
             return Task.FromResult(new GetObjectResponse
             {
                 HttpStatusCode = GetStatus,

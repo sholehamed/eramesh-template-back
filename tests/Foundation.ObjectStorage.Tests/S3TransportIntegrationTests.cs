@@ -55,12 +55,14 @@ public sealed class S3TransportIntegrationTests
         using (var writer = S3MediaObjectStore.FromConfiguration(Config(secretKey)))
         using (var source = new MemoryStream(bytes, writable: false))
         {
+            Assert.False(await writer.TryConfirmAsync(address, bytes.LongLength, hash, ct));
             await writer.PutVerifiedAsync(address, source, bytes.LongLength, hash, ct);
             Assert.True(source.CanRead);
         }
 
         // Separate client: proves the bytes are persisted in the service, not a local fake.
         using var reader = S3MediaObjectStore.FromConfiguration(Config(secretKey));
+        Assert.True(await reader.TryConfirmAsync(address, bytes.LongLength, hash, ct));
         using var downloaded = new MemoryStream();
         await reader.CopyVerifiedAsync(address, downloaded, bytes.LongLength, hash, ct);
         Assert.Equal(bytes, downloaded.ToArray());
@@ -91,6 +93,8 @@ public sealed class S3TransportIntegrationTests
         await Assert.ThrowsAsync<IOException>(() =>
             reader.CopyVerifiedAsync(address, Stream.Null, bytes.LongLength, replacementHash, ct));
         await Assert.ThrowsAsync<IOException>(() =>
+            reader.TryConfirmAsync(address, bytes.LongLength, replacementHash, ct));
+        await Assert.ThrowsAsync<IOException>(() =>
             reader.CopyVerifiedAsync(address, Stream.Null, bytes.LongLength + 1, hash, ct));
 
         using (var deniedClient = S3MediaObjectStore.FromConfiguration(Config("incorrect-fixture-secret")))
@@ -98,6 +102,8 @@ public sealed class S3TransportIntegrationTests
             var denied = await Assert.ThrowsAnyAsync<AmazonS3Exception>(() =>
                 deniedClient.CopyVerifiedAsync(address, Stream.Null, bytes.LongLength, hash, ct));
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            await Assert.ThrowsAnyAsync<AmazonS3Exception>(() =>
+                deniedClient.TryConfirmAsync(address, bytes.LongLength, hash, ct));
         }
         using (var anonymous = new HttpClient())
         using (var response = await anonymous.GetAsync(new Uri(uri!, $"{bucket}/{address.Key}"),
