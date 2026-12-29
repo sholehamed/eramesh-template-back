@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229172944_MediaProviderRead";
+    public override string LastMigrationId => "20261229175537_MediaObjectOrphan";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -201,6 +201,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("MediaId")
                     .HasColumnType("uuid");
 
+                b.Property<DateTime?>("OrphanedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<Guid?>("OwnerTenantId")
                     .HasColumnType("uuid");
 
@@ -226,11 +229,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("DestinationFingerprint", "CreatedAtUtc", "Id");
+
                 b.HasIndex("VerifiedAtUtc", "CreatedAtUtc", "Id");
 
                 b.ToTable("MediaObjectWriteIntent", t =>
                     {
-                        t.HasCheckConstraint("CK_MediaObjectWriteIntent_Shape", "\"Id\" <> '00000000-0000-0000-0000-000000000000' AND \"MediaId\" <> '00000000-0000-0000-0000-000000000000' AND \"OwnerUserId\" <> '00000000-0000-0000-0000-000000000000' AND (\"OwnerTenantId\" IS NULL OR \"OwnerTenantId\" <> '00000000-0000-0000-0000-000000000000') AND \"VariantType\" IN (1, 2, 3) AND \"ContentLength\" > 0 AND \"StorageLocator\" <> '' AND \"ContentSha256\" <> '' AND \"DestinationFingerprint\" <> '' AND (\"VerifiedAtUtc\" IS NULL OR \"VerifiedAtUtc\" >= \"CreatedAtUtc\")");
+                        t.HasCheckConstraint("CK_MediaObjectWriteIntent_Shape", "\"Id\" <> '00000000-0000-0000-0000-000000000000' AND \"MediaId\" <> '00000000-0000-0000-0000-000000000000' AND \"OwnerUserId\" <> '00000000-0000-0000-0000-000000000000' AND (\"OwnerTenantId\" IS NULL OR \"OwnerTenantId\" <> '00000000-0000-0000-0000-000000000000') AND \"VariantType\" IN (1, 2, 3) AND \"ContentLength\" > 0 AND \"StorageLocator\" <> '' AND \"ContentSha256\" <> '' AND \"DestinationFingerprint\" <> '' AND (\"VerifiedAtUtc\" IS NULL OR \"VerifiedAtUtc\" >= \"CreatedAtUtc\") AND (\"OrphanedAtUtc\" IS NULL OR (\"OrphanedAtUtc\" >= \"CreatedAtUtc\" AND (\"VerifiedAtUtc\" IS NULL OR \"VerifiedAtUtc\" <= \"OrphanedAtUtc\")))");
                     });
             });
 
