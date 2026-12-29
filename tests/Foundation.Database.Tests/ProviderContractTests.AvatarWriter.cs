@@ -36,6 +36,15 @@ public sealed partial class ProviderContractTests
             await Assert.ThrowsAsync<ForbiddenAccessException>(() => writer.CreateAsync(png, "image/png"));
             scope.Write = new MediaOwnerScope(actor, tenant);
 
+            // Two independently encoded, full 32x32 red/blue WebP frames.
+            var animatedWebp = Convert.FromBase64String(
+                "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAHwAAHwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAB8AAB8AAGQAAAJWUDhMDwAAAC8fwAcABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAB8AAB8AAGQAAABWUDhMDwAAAC8fwAcABxDR//4HIqL/AQA=");
+            using (var animatedData = SKData.CreateCopy(animatedWebp))
+            using (var animatedCodec = SKCodec.Create(animatedData))
+            {
+                Assert.NotNull(animatedCodec);
+                Assert.Equal(2, animatedCodec!.FrameCount);
+            }
             foreach (var (data, mime) in new (byte[], string?)[]
             {
                 ([], "image/png"),
@@ -43,6 +52,7 @@ public sealed partial class ProviderContractTests
                 ([1, 2, 3], "image/png"),
                 (png, "image/jpeg"),
                 (png, null),
+                (animatedWebp, "image/webp"),
                 (png[..(png.Length / 2)], "image/png"),
                 (CreateAvatarFixture(8, 8, SKEncodedImageFormat.Png), "image/png"),
                 (CreateAvatarFixture(AvatarMediaLimits.MaxDimension + 1, 16, SKEncodedImageFormat.Png), "image/png")

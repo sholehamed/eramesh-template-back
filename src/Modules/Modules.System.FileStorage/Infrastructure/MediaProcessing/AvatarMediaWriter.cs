@@ -41,17 +41,20 @@ public sealed class AvatarMediaWriter(IMediaRepository repository, IMediaOwnerCo
         };
         var width = codec.Info.Width;
         var height = codec.Info.Height;
+        // Static codecs can report zero animation frames; other still-image
+        // codecs report one. Reject multi-frame images, not ordinary stills.
         if (!string.Equals(contentType, mime, StringComparison.OrdinalIgnoreCase) ||
             width is < AvatarMediaLimits.MinDimension or > AvatarMediaLimits.MaxDimension ||
             height is < AvatarMediaLimits.MinDimension or > AvatarMediaLimits.MaxDimension ||
-            codec.FrameCount != 1)
+            codec.FrameCount is < 0 or > 1)
             throw new AvatarImageRejectedException();
 
         cancellationToken.ThrowIfCancellationRequested();
         // At most 2048 x 2048 x 4 decoded bytes. Unlike permissive Decode,
         // GetPixels must report full success (truncated inputs are rejected).
         using var bitmap = new SKBitmap(new SKImageInfo(width, height,
-            SKColorType.Bgra8888, SKAlphaType.Premul));
+            SKColorType.Bgra8888, codec.Info.AlphaType == SKAlphaType.Opaque
+                ? SKAlphaType.Opaque : SKAlphaType.Premul));
         if (codec.GetPixels(bitmap.Info, bitmap.GetPixels()) != SKCodecResult.Success)
             throw new AvatarImageRejectedException();
 
