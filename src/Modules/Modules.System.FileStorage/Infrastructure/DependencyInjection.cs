@@ -37,6 +37,15 @@ namespace Modules.System.FileStorage.Infrastructure
             services.AddHangfire(config =>
                 config.UseStorage(MediaJobStorage.Create(database, prepareSchema)));
 
+            // Scoped factories stay lazy; disabled/queued no-op jobs never
+            // resolve an object client or maintenance DbContext.
+            services.AddScoped<S3MediaObjectStore>(sp =>
+                S3MediaObjectStore.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
+            services.AddScoped<MediaObjectOrphanCleanup>(sp => new MediaObjectOrphanCleanup(
+                sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<S3MediaObjectStore>()));
+            services.AddScoped<MediaObjectOrphanSweep>(sp => new MediaObjectOrphanSweep(
+                sp.GetRequiredService<JobStorage>(), sp.GetRequiredService<MediaObjectOrphanCleanup>()));
+            services.AddScoped<MediaObjectOrphanJob>();
             services.AddHangfireServer();
             return services;
 

@@ -7,7 +7,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content;
 
 // Explicit, installation-local maintenance. Reuse the avatar retention
 // Hangfire lock/hash protocol, with a separate destination-bound checkpoint.
-// No recurring job/DI registration or implicit invocation in this increment.
+// Called by explicit maintenance or the separately gated recurring job.
 internal sealed class MediaObjectOrphanSweep(JobStorage storage, MediaObjectOrphanCleanup cleanup)
 {
     internal const string StateKey = "eramesh:object-orphan:v1";

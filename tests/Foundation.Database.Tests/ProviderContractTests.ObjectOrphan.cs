@@ -1,5 +1,8 @@
 using Amazon.Runtime;
 using Hangfire;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Modules.System.FileStorage.Infrastructure.Jobs;
 using Amazon.S3;
 using Amazon.S3.Model;
@@ -183,6 +186,65 @@ public sealed partial class ProviderContractTests
             Assert.Equal(1, repeated.AbsenceConfirmed);
             Assert.Null(client.Body);
             Assert.Equal(1, await db.Set<MediaObjectWriteIntent>().CountAsync());
+
+            // Registration and execution use the same explicit flag. No job
+            // server starts here; invoke the registered job entry point.
+            var jobConfig = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            var resolutions = 0;
+            using var jobServices = new ServiceCollection()
+                .AddSingleton<IRecurringJobManager>(new RecurringJobManager(jobStorage))
+                .AddScoped<MediaObjectOrphanSweep>(_ =>
+                {
+                    resolutions++;
+                    return restarted;
+                }).BuildServiceProvider();
+            var job = new MediaObjectOrphanJob(jobServices.GetRequiredService<IServiceScopeFactory>(),
+                jobConfig, NullLogger<MediaObjectOrphanJob>.Instance);
+            string? RegisteredCron()
+            {
+                using var connection = restartedStorage.GetConnection();
+                var entries = connection.GetAllEntriesFromHash("recurring-job:" + MediaObjectOrphanJob.RecurringId);
+                return entries is not null && entries.TryGetValue("Cron", out var value) ? value : null;
+            }
+
+            client.Body = data;
+            var beforeJob = Assert.IsType<string>(StoredCheckpoint());
+            MediaObjectOrphanJob.RegisterIfEnabled(jobServices, jobConfig);
+            await job.RunAsync(default);
+            Assert.Null(RegisteredCron());
+            Assert.Equal(0, resolutions);
+            Assert.Equal(beforeJob, StoredCheckpoint());
+            Assert.Equal(data, client.Body);
+
+            jobConfig[MediaObjectOrphanJob.EnabledKey] = "true";
+            Assert.Throws<InvalidOperationException>(() => MediaObjectOrphanJob.RegisterIfEnabled(jobServices, jobConfig));
+            Assert.Null(RegisteredCron());
+            jobConfig["FileStorage:ObjectStorage:Endpoint"] = "https://storage.invalid";
+            jobConfig["FileStorage:ObjectStorage:Bucket"] = "private-fixtures";
+            jobConfig["FileStorage:ObjectStorage:Region"] = "us-east-1";
+            jobConfig["FileStorage:ObjectStorage:AccessKey"] = "fixture";
+            jobConfig["FileStorage:ObjectStorage:SecretKey"] = "fixture";
+            MediaObjectOrphanJob.RegisterIfEnabled(jobServices, jobConfig);
+            Assert.Equal(MediaObjectOrphanJob.Schedule, RegisteredCron());
+
+            client.FailDelete = true;
+            var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => job.RunAsync(default));
+            Assert.Null(failed.InnerException);
+            Assert.DoesNotContain("Synthetic", failed.Message);
+            Assert.Equal(beforeJob, StoredCheckpoint());
+            client.FailDelete = false;
+            await job.RunAsync(default);
+            Assert.Equal(2, resolutions);
+            Assert.Null(client.Body);
+            var afterJob = Assert.IsType<string>(StoredCheckpoint());
+            Assert.NotEqual(beforeJob, afterJob);
+
+            jobConfig[MediaObjectOrphanJob.EnabledKey] = "false";
+            client.Body = data;
+            await job.RunAsync(default);
+            Assert.Equal(2, resolutions);
+            Assert.Equal(afterJob, StoredCheckpoint());
+            Assert.Equal(data, client.Body);
         }
         finally
         {

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Server.Deployment;
 using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage;
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Modules.System.Bff;
 using Server.Bff;
 using Server.Media;
@@ -128,6 +129,7 @@ namespace Server
                 BffStorageSchema.VerifyConfiguredAsync(configuration).GetAwaiter().GetResult();
             // Registration is an explicit opt-in after storage/startup checks.
             AvatarRetentionJob.RegisterIfEnabled(app.Services, configuration);
+            MediaObjectOrphanJob.RegisterIfEnabled(app.Services, configuration);
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
             // Operational probes are deliberately outside the product API/permission
