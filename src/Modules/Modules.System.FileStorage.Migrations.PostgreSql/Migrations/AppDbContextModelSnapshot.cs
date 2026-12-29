@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261226211454_InitialFileStorage";
+    public override string LastMigrationId => "20261229093242_MediaOwnerScope";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -62,6 +62,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(255)
                     .HasColumnType("character varying(255)");
 
+                b.Property<int>("OwnerKind")
+                    .HasColumnType("integer");
+
+                b.Property<Guid?>("OwnerTenantId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("OwnerUserId")
+                    .HasColumnType("uuid");
+
                 b.Property<DateTime?>("ProcessedAt")
                     .HasColumnType("timestamp with time zone");
 
@@ -79,7 +88,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.ToTable("Media");
+                b.HasIndex("OwnerKind", "OwnerTenantId", "OwnerUserId");
+
+                b.ToTable("Media", t =>
+                    {
+                        t.HasCheckConstraint("CK_Media_OwnerScope", "(\"OwnerKind\" = 0 AND \"OwnerUserId\" IS NULL AND \"OwnerTenantId\" IS NULL) OR (\"OwnerKind\" = 1 AND \"OwnerUserId\" IS NOT NULL AND \"OwnerUserId\" <> '00000000-0000-0000-0000-000000000000' AND \"OwnerTenantId\" IS NULL) OR (\"OwnerKind\" = 2 AND \"OwnerUserId\" IS NOT NULL AND \"OwnerUserId\" <> '00000000-0000-0000-0000-000000000000' AND \"OwnerTenantId\" IS NOT NULL AND \"OwnerTenantId\" <> '00000000-0000-0000-0000-000000000000')");
+                    });
             });
 
         modelBuilder.Entity("Modules.System.FileStorage.Domain.Entities.MediaBinary", b =>

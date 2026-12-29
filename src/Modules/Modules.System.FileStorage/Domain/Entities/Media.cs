@@ -5,6 +5,10 @@ namespace Modules.System.FileStorage.Domain.Entities
 {
     public class Media : Entity
     {
+        public MediaOwnerKind OwnerKind { get; private set; }
+        public Guid? OwnerUserId { get; private set; }
+        public Guid? OwnerTenantId { get; private set; }
+
         public string OriginalFileName { get; private set; } = default!;
         public string ContentType { get; private set; } = default!;
         public long FileSize { get; private set; }
@@ -42,6 +46,31 @@ namespace Modules.System.FileStorage.Domain.Entities
                 CreatedAt = DateTime.UtcNow
             };
         }
+
+        /// <summary>
+        /// Only a server-resolved actor/scope may be passed here; never bind
+        /// these values from a request DTO. Create is retained for legacy records
+        /// during the staged migration; the HTTP ownership cutover is separate.
+        /// </summary>
+        public static Media CreateOwned(
+            Guid id, string originalFileName, string contentType,
+            long fileSize, MediaType mediaType, Guid ownerUserId, Guid? ownerTenantId)
+        {
+            if (ownerUserId == Guid.Empty || ownerTenantId == Guid.Empty)
+                throw new ArgumentException("A valid media owner is required.");
+
+            var media = Create(id, originalFileName, contentType, fileSize, mediaType);
+            media.OwnerKind = ownerTenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser;
+            media.OwnerUserId = ownerUserId;
+            media.OwnerTenantId = ownerTenantId;
+            return media;
+        }
+
+        public bool IsOwnedBy(Guid userId, Guid? tenantId) =>
+            userId != Guid.Empty && tenantId != Guid.Empty &&
+            OwnerKind == (tenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser) &&
+            OwnerUserId == userId &&
+            OwnerTenantId == tenantId;
 
         public void MarkProcessing()
         {
