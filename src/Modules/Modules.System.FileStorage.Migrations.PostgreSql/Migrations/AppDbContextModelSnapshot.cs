@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229154042_MediaStorageLocation";
+    public override string LastMigrationId => "20261229164555_MediaObjectWriteIntent";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -172,6 +172,65 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("MediaBinary", t =>
                     {
                         t.HasCheckConstraint("CK_MediaBinary_RelationalStorage", "\"StorageProvider\" = 0 AND \"StorageLocator\" IS NULL");
+                    });
+            });
+
+        modelBuilder.Entity("Modules.System.FileStorage.Domain.Entities.MediaObjectWriteIntent", b =>
+            {
+                b.Property<Guid>("Id")
+                    .HasColumnType("uuid");
+
+                b.Property<long>("ContentLength")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("ContentSha256")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .IsUnicode(false)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("DestinationFingerprint")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .IsUnicode(false)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<Guid>("MediaId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("OwnerTenantId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<uint>("RowVersion")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
+                b.Property<string>("StorageLocator")
+                    .IsRequired()
+                    .HasMaxLength(512)
+                    .HasColumnType("character varying(512)");
+
+                b.Property<int>("VariantType")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("VerifiedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("VerifiedAtUtc", "CreatedAtUtc", "Id");
+
+                b.ToTable("MediaObjectWriteIntent", t =>
+                    {
+                        t.HasCheckConstraint("CK_MediaObjectWriteIntent_Shape", "\"Id\" <> '00000000-0000-0000-0000-000000000000' AND \"MediaId\" <> '00000000-0000-0000-0000-000000000000' AND \"OwnerUserId\" <> '00000000-0000-0000-0000-000000000000' AND (\"OwnerTenantId\" IS NULL OR \"OwnerTenantId\" <> '00000000-0000-0000-0000-000000000000') AND \"VariantType\" IN (1, 2, 3) AND \"ContentLength\" > 0 AND \"StorageLocator\" <> '' AND \"ContentSha256\" <> '' AND \"DestinationFingerprint\" <> '' AND \"VerifiedAtUtc\" IS NULL");
                     });
             });
 
