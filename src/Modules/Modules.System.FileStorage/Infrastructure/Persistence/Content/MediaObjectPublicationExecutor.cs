@@ -68,7 +68,7 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
                 j.VariantType == selected.Variant && j.ContentLength == selected.Length &&
                 j.ContentSha256 == selected.Hash && j.StorageLocator == address.Key &&
                 j.DestinationFingerprint == destination && j.CreatedAtUtc == intent.CreatedAtUtc &&
-                j.VerifiedAtUtc == intent.VerifiedAtUtc && j.RowVersion == intent.RowVersion))
+                j.VerifiedAtUtc == intent.VerifiedAtUtc && j.OrphanedAtUtc == null && j.RowVersion == intent.RowVersion))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(b => b.StorageProvider, MediaStorageProvider.ObjectStorage)
                 .SetProperty(b => b.StorageLocator, address.Key), ct);
@@ -97,7 +97,7 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
         MediaOwnerScope owner, MediaObjectAddress address, string destination, CancellationToken ct)
     {
         var intent = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == binaryId, ct);
-        if (intent is null || intent.VerifiedAtUtc is null || intent.VerifiedAtUtc.Value < intent.CreatedAtUtc ||
+        if (intent is null || intent.OrphanedAtUtc is not null || intent.VerifiedAtUtc is null || intent.VerifiedAtUtc.Value < intent.CreatedAtUtc ||
             intent.MediaId != mediaId || intent.OwnerUserId != owner.UserId || intent.OwnerTenantId != owner.TenantId ||
             intent.VariantType != selected.Variant || intent.ContentLength != selected.Length ||
             intent.ContentSha256 != selected.Hash || !address.Matches(intent.StorageLocator) ||
@@ -116,7 +116,7 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
             current.Variant != expected.Variant || current.Length != expected.Length || current.Hash != expected.Hash)
             return false;
         var persisted = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == intent.Id, ct);
-        if (persisted is null || persisted.RowVersion is not { Length: 8 } ||
+        if (persisted is null || persisted.OrphanedAtUtc is not null || persisted.RowVersion is not { Length: 8 } ||
             !persisted.RowVersion.SequenceEqual(intent.RowVersion) ||
             persisted.MediaId != intent.MediaId || persisted.OwnerUserId != intent.OwnerUserId ||
             persisted.OwnerTenantId != intent.OwnerTenantId || persisted.VariantType != intent.VariantType ||

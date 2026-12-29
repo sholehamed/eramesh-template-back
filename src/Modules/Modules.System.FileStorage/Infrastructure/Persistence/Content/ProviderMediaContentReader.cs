@@ -99,7 +99,7 @@ internal sealed class ProviderMediaContentReader(AppDbContext db, Func<S3MediaOb
     {
         var intent = await db.Set<MediaObjectWriteIntent>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == selected.Id, ct);
-        if (intent is null || intent.VerifiedAtUtc is null || intent.VerifiedAtUtc.Value < intent.CreatedAtUtc ||
+        if (intent is null || intent.OrphanedAtUtc is not null || intent.VerifiedAtUtc is null || intent.VerifiedAtUtc.Value < intent.CreatedAtUtc ||
             intent.MediaId != mediaId || intent.OwnerUserId != owner.UserId || intent.OwnerTenantId != owner.TenantId ||
             intent.VariantType != variantType || intent.StorageLocator != selected.Locator ||
             intent.ContentLength != selected.Length || intent.ContentSha256 != selected.Hash ||

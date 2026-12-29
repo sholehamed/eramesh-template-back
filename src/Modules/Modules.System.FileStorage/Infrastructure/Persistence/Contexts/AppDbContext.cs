@@ -67,7 +67,9 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                     $"({Q("OwnerTenantId")} IS NULL OR {Q("OwnerTenantId")} <> {empty}) AND " +
                     $"{Q("VariantType")} IN (1, 2, 3) AND {Q("ContentLength")} > 0 AND " +
                     $"{Q("StorageLocator")} <> '' AND {Q("ContentSha256")} <> '' AND {Q("DestinationFingerprint")} <> '' AND " +
-                    $"({Q("VerifiedAtUtc")} IS NULL OR {Q("VerifiedAtUtc")} >= {Q("CreatedAtUtc")})"));
+                    $"({Q("VerifiedAtUtc")} IS NULL OR {Q("VerifiedAtUtc")} >= {Q("CreatedAtUtc")}) AND " +
+                    $"({Q("OrphanedAtUtc")} IS NULL OR ({Q("OrphanedAtUtc")} >= {Q("CreatedAtUtc")} AND " +
+                    $"({Q("VerifiedAtUtc")} IS NULL OR {Q("VerifiedAtUtc")} <= {Q("OrphanedAtUtc")})))"));
 
             if (Database.IsNpgsql())
             {

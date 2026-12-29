@@ -114,8 +114,12 @@ public sealed class S3TransportIntegrationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             reader.CopyVerifiedAsync(address, Stream.Null, bytes.LongLength, hash, cancelled.Token));
 
-        // No object cleanup in the app adapter yet. The disposable container
-        // and its entire private volume are removed by the runner's script.
+        // Fixture-only exact-key deletion and explicit absence confirmation.
+        await reader.DeleteAndConfirmAbsentAsync(address, ct);
+        Assert.False(await reader.TryConfirmAsync(address, bytes.LongLength, hash, ct));
+        await reader.DeleteAndConfirmAbsentAsync(address, ct);
+        // The orphan executor owns terminal lifecycle checks; this isolated
+        // transport test proves interoperability, not production deletion policy.
     }
 
     private static string Required(string name) =>
