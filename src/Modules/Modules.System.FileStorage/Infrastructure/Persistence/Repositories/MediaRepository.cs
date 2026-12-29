@@ -13,7 +13,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
 
         private readonly IMediaContentReader _contentReader;
 
-        public MediaRepository(AppDbContext context) : this(context, new RelationalMediaContentReader(context))
+        public MediaRepository(AppDbContext context) : this(context, new ProviderMediaContentReader(context, () =>
+            throw new InvalidOperationException("Private object storage is not configured.")))
         {
         }
 

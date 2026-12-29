@@ -34,8 +34,8 @@ internal sealed class MediaObjectAddress
         string.Equals(Key, persistedLocator, StringComparison.Ordinal);
 }
 
-// Inactive transport: not registered or selected by the existing media path.
-// The caller must own authorization and durable write intent before invoking it.
+// Private transport: opened lazily only for an authorized object-backed read
+// or an internal reserved write. No automatic provider selection or uploads.
 internal sealed class S3MediaObjectStore : IDisposable
 {
     private readonly IAmazonS3 _client;

@@ -21,7 +21,8 @@ namespace Modules.System.FileStorage.Infrastructure
             var database = DatabaseConfiguration.Read(configuration);
             services.AddBaseInfrastructureServices<AppDbContext>(configuration, "mediastorage",
                 postgreSqlMigrationsAssembly: postgreSqlMigrationsAssembly);
-            services.AddScoped<IMediaContentReader>(sp => new RelationalMediaContentReader(sp.GetRequiredService<AppDbContext>()));
+            services.AddScoped<IMediaContentReader>(sp => new ProviderMediaContentReader(
+                sp.GetRequiredService<AppDbContext>(), () => S3MediaObjectStore.FromConfiguration(configuration)));
             services.AddScoped<IMediaRepository>(sp => new MediaRepository(
                 sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IMediaContentReader>()));
             services.AddScoped<IImageProcessor, SkiaSharpImageProcessor>();
