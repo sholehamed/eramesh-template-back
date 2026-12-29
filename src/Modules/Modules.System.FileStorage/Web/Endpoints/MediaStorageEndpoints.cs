@@ -26,11 +26,14 @@ public class MediaStorage : EndpointGroupBase
     }
 
     [Resouce("", "دریافت لیست دسترسی های پکیج")]
-    public async Task<Results<Accepted<UploadMediaResponse>, BadRequest<string>>> Create(
+    public async Task<Results<Accepted<UploadMediaResponse>, BadRequest<string>, StatusCodeHttpResult>> Create(
         [FromServices] IDispatcher sender,
+        [FromServices] IMediaOwnerContext ownerContext,
         IFormFile? file,
         CancellationToken cancellationToken = default)
     {
+        if (ownerContext.GetWriteOwner() is not { } owner || owner.UserId == Guid.Empty || owner.TenantId == Guid.Empty)
+            return TypedResults.StatusCode(StatusCodes.Status403Forbidden);
         if (file is null || !MediaUploadPolicy.IsValidLength(file.Length))
             return TypedResults.BadRequest("File must be between 1 byte and 16 MiB.");
         if (!MediaUploadPolicy.IsValidFileName(file.FileName) ||
@@ -59,14 +62,19 @@ public class MediaStorage : EndpointGroupBase
         Guid id,
         MediaVariantType variant,
         IMediaRepository repository,
+        IMediaOwnerContext ownerContext,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        var result = await repository.OpenDownloadStreamAsync(id, variant, cancellationToken);
+        ApplyPrivateHeaders(httpContext);
+        var owner = ownerContext.GetReadOwner();
+        if (owner is null || !await repository.IsOwnedByAsync(id, owner, cancellationToken))
+            return Results.NotFound();
+
+        var result = await repository.OpenDownloadStreamAsync(id, variant, owner, cancellationToken);
         if (result is null)
             return Results.NotFound();
 
-        ApplyPrivateHeaders(httpContext);
         // Originals may contain active or mislabeled content. Always force a
         // download, without trusting stored MIME or interpolating a raw header.
         httpContext.Response.ContentLength = result.ContentLength;
@@ -79,15 +87,21 @@ public class MediaStorage : EndpointGroupBase
         Guid id,
         MediaVariantType variant,
         IMediaRepository repository,
+        IMediaOwnerContext ownerContext,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
+        ApplyPrivateHeaders(httpContext);
+        var owner = ownerContext.GetReadOwner();
+        if (owner is null || !await repository.IsOwnedByAsync(id, owner, cancellationToken))
+            return Results.NotFound();
+
         // Only generated media can be rendered inline; raw uploads must be
         // downloaded. Actual signature/decode validation is a subsequent gate.
         if (variant is not (MediaVariantType.Optimized or MediaVariantType.Thumbnail))
             return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
 
-        var result = await repository.OpenDownloadStreamAsync(id, variant, cancellationToken);
+        var result = await repository.OpenDownloadStreamAsync(id, variant, owner, cancellationToken);
         if (result is null)
             return Results.NotFound();
 
@@ -99,7 +113,6 @@ public class MediaStorage : EndpointGroupBase
             return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
         }
 
-        ApplyPrivateHeaders(httpContext);
         return Results.File(result.Content, contentType,
             enableRangeProcessing: result.Content.CanSeek);
     }
