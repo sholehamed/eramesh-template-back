@@ -145,6 +145,24 @@ jobs:
           path: tests/**/TestResults/*.trx
           if-no-files-found: warn
 
+  back-object-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Real private S3 over trusted disposable TLS
+        run: bash scripts/ci/test-object-storage.sh
+      - name: Publish S3 test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-object-storage-results
+          path: tests/Foundation.ObjectStorage.Tests/TestResults/*.trx
+          if-no-files-found: warn
+
   back-image-build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
