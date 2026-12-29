@@ -26,7 +26,9 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
         public async Task ProcessAsync(Guid mediaId, CancellationToken cancellationToken = default)
         {
             var media = await _mediaRepository.GetByIdAsync(mediaId, cancellationToken);
-            if (media == null)
+            // Dedicated avatars are complete at insertion; a stale/generic
+            // job must not alter their variants or bypass the storage ceiling.
+            if (media == null || media.Purpose != MediaPurpose.General)
                 return;
 
             var originalBinary = await _mediaRepository.GetBinaryAsync(mediaId, MediaVariantType.Original, cancellationToken);

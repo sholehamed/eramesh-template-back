@@ -11,7 +11,7 @@ namespace Modules.System.FileStorage.Infrastructure.MediaProcessing;
 /// fully decode, then reuse the existing image encoder. Never enqueue untrusted
 /// avatar payloads or mark a record Ready before all variants are durable.
 /// </summary>
-public sealed class AvatarMediaWriter(IMediaRepository repository, IMediaOwnerContext owners) : IAvatarMediaWriter
+public sealed class AvatarMediaWriter(IAvatarMediaStore store, IMediaOwnerContext owners) : IAvatarMediaWriter
 {
     public async Task<Guid> CreateAsync(byte[] input, string? contentType, CancellationToken cancellationToken = default)
     {
@@ -25,6 +25,9 @@ public sealed class AvatarMediaWriter(IMediaRepository repository, IMediaOwnerCo
         if (input is null || input.Length == 0 || input.Length > AvatarMediaLimits.MaxInputBytes)
             throw new AvatarImageRejectedException();
 
+        // Fast advisory rejection before expensive decoding. The store repeats
+        // the check inside the same serializable transaction as the insert.
+        await store.CheckCapacityAsync(owner, cancellationToken);
         using var data = SKData.CreateCopy(input);
         using var codec = SKCodec.Create(data);
         if (codec is null)
@@ -80,10 +83,7 @@ public sealed class AvatarMediaWriter(IMediaRepository repository, IMediaOwnerCo
         media.AddBinary(MediaBinary.Create(Guid.NewGuid(), id, MediaVariantType.Thumbnail,
             processed.ThumbnailFileName, processed.ThumbnailContentType, processed.ThumbnailExtension, processed.ThumbnailBytes));
         media.MarkReady(width, height, null);
-        await repository.AddAsync(media, cancellationToken);
-        // Existing relational repository persists the metadata + all three
-        // variants in one SaveChanges. Profile binding is a later operation.
-        await repository.SaveChangesAsync(cancellationToken);
+        await store.StoreAsync(media, owner, cancellationToken);
         return id;
     }
 }

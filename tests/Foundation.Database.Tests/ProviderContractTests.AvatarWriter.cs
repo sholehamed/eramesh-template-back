@@ -29,7 +29,7 @@ public sealed partial class ProviderContractTests
             var tenant = Guid.NewGuid();
             var scope = new AvatarTestOwnerContext();
             var repository = new MediaRepository(db);
-            var writer = new AvatarMediaWriter(repository, scope);
+            var writer = new AvatarMediaWriter(new AvatarMediaStore(db, scope), scope);
             var png = CreateAvatarFixture(640, 480, SKEncodedImageFormat.Png);
             await Assert.ThrowsAsync<ForbiddenAccessException>(() => writer.CreateAsync(png, "image/png"));
             scope.Write = new MediaOwnerScope(actor, null);
