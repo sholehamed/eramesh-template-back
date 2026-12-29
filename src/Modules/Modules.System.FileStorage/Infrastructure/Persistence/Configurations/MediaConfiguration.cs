@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Modules.System.FileStorage.Domain.Entities;
+using Modules.System.FileStorage.Domain.Common;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Configurations
 {
@@ -13,6 +14,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Configurations
 
             builder.Property(x => x.OwnerKind).IsRequired();
             builder.HasIndex(x => new { x.OwnerKind, x.OwnerTenantId, x.OwnerUserId });
+            builder.Property(x => x.Purpose).HasDefaultValue(MediaPurpose.General).IsRequired();
+            builder.HasIndex(x => new { x.Purpose, x.AvatarReleasedAtUtc, x.Id });
 
             builder.Property(x => x.OriginalFileName).HasMaxLength(255).IsRequired();
             builder.Property(x => x.ContentType).HasMaxLength(150).IsRequired();

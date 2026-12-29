@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229093240_MediaOwnerScope";
+    public override string LastMigrationId => "20261229111327_AvatarRetention";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -32,6 +32,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTime?>("AvatarReleasedAtUtc")
+                    .HasColumnType("datetime2");
 
                 b.Property<string>("ContentType")
                     .IsRequired()
@@ -77,6 +80,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("ProcessingStatus")
                     .HasColumnType("int");
 
+                b.Property<int>("Purpose")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(0);
+
                 b.Property<byte[]>("RowVersion")
                     .IsConcurrencyToken()
                     .IsRequired()
@@ -90,8 +98,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("OwnerKind", "OwnerTenantId", "OwnerUserId");
 
+                b.HasIndex("Purpose", "AvatarReleasedAtUtc", "Id");
+
                 b.ToTable("Media", t =>
                     {
+                        t.HasCheckConstraint("CK_Media_AvatarPurpose", "([Purpose] = 0 AND [AvatarReleasedAtUtc] IS NULL) OR ([Purpose] = 1 AND [OwnerKind] = 2 AND [MediaType] = 1 AND [ProcessingStatus] = 2 AND ([AvatarReleasedAtUtc] IS NULL OR [AvatarReleasedAtUtc] >= [CreatedAt]))");
+
                         t.HasCheckConstraint("CK_Media_OwnerScope", "([OwnerKind] = 0 AND [OwnerUserId] IS NULL AND [OwnerTenantId] IS NULL) OR ([OwnerKind] = 1 AND [OwnerUserId] IS NOT NULL AND [OwnerUserId] <> '00000000-0000-0000-0000-000000000000' AND [OwnerTenantId] IS NULL) OR ([OwnerKind] = 2 AND [OwnerUserId] IS NOT NULL AND [OwnerUserId] <> '00000000-0000-0000-0000-000000000000' AND [OwnerTenantId] IS NOT NULL AND [OwnerTenantId] <> '00000000-0000-0000-0000-000000000000')");
                     });
             });

@@ -8,6 +8,13 @@
         TenantUser = 2
     }
 
+    // Only the dedicated, server-owned avatar preparation path assigns ProfileAvatar.
+    public enum MediaPurpose
+    {
+        General = 0,
+        ProfileAvatar = 1
+    }
+
     public enum MediaType
     {
         Image = 1,

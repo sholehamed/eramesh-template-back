@@ -8,6 +8,10 @@ namespace Modules.System.FileStorage.Domain.Entities
         public MediaOwnerKind OwnerKind { get; private set; }
         public Guid? OwnerUserId { get; private set; }
         public Guid? OwnerTenantId { get; private set; }
+        public MediaPurpose Purpose { get; private set; }
+        // Null means retain. A later trusted, terminal release protocol may set
+        // this only after proving the ID can no longer be bound by Identity.
+        public DateTime? AvatarReleasedAtUtc { get; private set; }
 
         public string OriginalFileName { get; private set; } = default!;
         public string ContentType { get; private set; } = default!;
@@ -63,6 +67,16 @@ namespace Modules.System.FileStorage.Domain.Entities
             media.OwnerKind = ownerTenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser;
             media.OwnerUserId = ownerUserId;
             media.OwnerTenantId = ownerTenantId;
+            return media;
+        }
+
+        /// <summary>New dedicated avatar, never inferred from a historical name or owner.</summary>
+        public static Media CreateProfileAvatar(Guid id, string originalFileName, string contentType,
+            long fileSize, Guid ownerUserId, Guid ownerTenantId)
+        {
+            var media = CreateOwned(id, originalFileName, contentType, fileSize,
+                MediaType.Image, ownerUserId, ownerTenantId);
+            media.Purpose = MediaPurpose.ProfileAvatar;
             return media;
         }
 
