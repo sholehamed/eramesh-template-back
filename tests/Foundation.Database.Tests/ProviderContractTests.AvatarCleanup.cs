@@ -1,5 +1,10 @@
 using System.Data.Common;
 using Dapper;
+using Hangfire;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Infrastructure.Shared.Persistence;
 using Infrastructure.Shared.Persistence.Interceptors;
 using Microsoft.EntityFrameworkCore;
@@ -228,6 +233,147 @@ public sealed partial class ProviderContractTests
             Assert.False(await media.Media.AnyAsync(m => m.Id == streamingId));
             Assert.False(await media.MediaBinaries.AnyAsync(b => b.MediaId == streamingId));
             Assert.Null(await reader.OpenThumbnailAsync(streamingId, actor.Id, tenant.Id, default));
+
+            // Use the actual pinned Hangfire provider, not an in-memory implementation.
+            // Independent storage instances simulate a new worker/container.
+            var storage = MediaJobStorage.Create(mediaDatabase, prepareSchema: true);
+            var newStorage = MediaJobStorage.Create(mediaDatabase, prepareSchema: false);
+            var checkpoint = new AvatarRetentionCheckpoint(storage);
+            var restarted = new AvatarRetentionCheckpoint(newStorage);
+            var jobConfig = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            var job = new AvatarRetentionJob(checkpoint, cleanup, jobConfig,
+                NullLogger<AvatarRetentionJob>.Instance);
+            using var jobServices = new ServiceCollection()
+                .AddSingleton<IRecurringJobManager>(new RecurringJobManager(storage))
+                .BuildServiceProvider();
+            string? StoredCheckpoint()
+            {
+                using var connection = newStorage.GetConnection();
+                var entries = connection.GetAllEntriesFromHash(AvatarRetentionCheckpoint.StateKey);
+                return entries is not null && entries.TryGetValue("checkpoint", out var value) ? value : null;
+            }
+            string? RegisteredCron()
+            {
+                using var connection = newStorage.GetConnection();
+                var entries = connection.GetAllEntriesFromHash("recurring-job:" + AvatarRetentionJob.RecurringId);
+                return entries is not null && entries.TryGetValue("Cron", out var value) ? value : null;
+            }
+            AvatarRetentionJob.RegisterIfEnabled(jobServices, jobConfig);
+            await job.RunAsync(default);
+            Assert.Null(StoredCheckpoint());
+            Assert.Null(RegisteredCron());
+
+            // Create a durable continuation without deleting fixture data.
+            var position = new AvatarRetentionCleanup.CycleCursor(cutoff,
+                new AvatarRetentionCandidateReader.Candidate(referenced, actor.Id, tenant.Id, now.AddDays(-3)));
+            static AvatarRetentionCleanup.CycleSliceResult Result(AvatarRetentionCleanup.CycleCursor? next)
+                => new(1, 1, 0, 1, 0, next);
+            await checkpoint.RunAsync((cursor, _) =>
+            {
+                Assert.Null(cursor);
+                return Task.FromResult(Result(position));
+            });
+            var saved = Assert.IsType<string>(StoredCheckpoint());
+            Assert.DoesNotContain(actor.Id.ToString(), saved);
+            Assert.DoesNotContain(tenant.Id.ToString(), saved);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.RunAsync((cursor, _) =>
+            {
+                Assert.Equal(referenced, cursor!.After.MediaId);
+                Assert.Equal(cutoff, cursor.CutoffUtc);
+                throw new InvalidOperationException("Synthetic interrupted slice.");
+            }));
+            Assert.Equal(saved, StoredCheckpoint());
+            using (var interrupted = new CancellationTokenSource())
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => restarted.RunAsync((_, _) =>
+                {
+                    interrupted.Cancel();
+                    return Task.FromResult(Result(null));
+                }, interrupted.Token));
+            }
+            Assert.Equal(saved, StoredCheckpoint());
+
+            // The second worker may run only after the first commits a new
+            // revision. It must observe completion, not the stale cursor.
+            using var jobTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstWorker = Task.Run(() => checkpoint.RunAsync(async (cursor, ct) =>
+            {
+                Assert.Equal(referenced, cursor!.After.MediaId);
+                firstEntered.TrySetResult();
+                await allowFirst.Task.WaitAsync(ct);
+                return Result(null);
+            }, jobTimeout.Token));
+            Task<AvatarRetentionCleanup.CycleSliceResult>? secondWorker = null;
+            try
+            {
+                await firstEntered.Task.WaitAsync(jobTimeout.Token);
+                secondWorker = Task.Run(() =>
+                {
+                    secondStarted.TrySetResult();
+                    return restarted.RunAsync((cursor, _) =>
+                    {
+                        Assert.Null(cursor);
+                        return Task.FromResult(Result(null));
+                    }, jobTimeout.Token);
+                });
+                await secondStarted.Task.WaitAsync(jobTimeout.Token);
+                await Task.Delay(150, jobTimeout.Token);
+                Assert.False(secondWorker.IsCompleted);
+            }
+            finally
+            {
+                allowFirst.TrySetResult();
+                await firstWorker;
+                if (secondWorker is not null) await secondWorker;
+            }
+
+            // Malformed persistent state must stop work rather than silently
+            // restarting the sweep. Restore the last valid value afterward.
+            var validState = Assert.IsType<string>(StoredCheckpoint());
+            void PutCheckpoint(string value)
+            {
+                using var connection = storage.GetConnection();
+                using var transaction = connection.CreateWriteTransaction();
+                transaction.SetRangeInHash(AvatarRetentionCheckpoint.StateKey,
+                    new Dictionary<string, string> { ["checkpoint"] = value });
+                transaction.Commit();
+            }
+            PutCheckpoint("{\"Revision\":\"00000000-0000-0000-0000-000000000000\",\"Next\":null}");
+            var invoked = false;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.RunAsync((_, _) =>
+            {
+                invoked = true;
+                return Task.FromResult(Result(null));
+            }));
+            Assert.False(invoked);
+            PutCheckpoint(validState);
+
+            // The registered job calls the real cleanup service only on opt-in,
+            // and disabling it again prevents even an old queued invocation.
+            var scheduledId = await Create();
+            using (var connection = mediaDatabase.CreateConnection())
+            {
+                await connection.ExecuteAsync(
+                    $"UPDATE {Q("Media")} SET {Q("CreatedAt")}=@Created, {Q("AvatarReleasedAtUtc")}=@Released WHERE {Q("Id")}=@Id",
+                    new { Id = scheduledId, Created = now.AddDays(-4), Released = now.AddDays(-2) });
+            }
+            await job.RunAsync(default);
+            Assert.True(await media.Media.AnyAsync(m => m.Id == scheduledId));
+            Assert.Equal(validState, StoredCheckpoint());
+            jobConfig[AvatarRetentionJob.EnabledKey] = "true";
+            AvatarRetentionJob.RegisterIfEnabled(jobServices, jobConfig);
+            Assert.Equal(AvatarRetentionJob.Schedule, RegisteredCron());
+            await job.RunAsync(default);
+            Assert.False(await media.Media.AnyAsync(m => m.Id == scheduledId));
+            Assert.False(await media.MediaBinaries.AnyAsync(b => b.MediaId == scheduledId));
+            var finalState = Assert.IsType<string>(StoredCheckpoint());
+            jobConfig[AvatarRetentionJob.EnabledKey] = "false";
+            await job.RunAsync(default);
+            Assert.Equal(finalState, StoredCheckpoint());
         }
         finally
         {
