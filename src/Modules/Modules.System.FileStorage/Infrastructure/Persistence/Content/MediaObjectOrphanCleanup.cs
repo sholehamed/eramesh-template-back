@@ -15,10 +15,10 @@ internal sealed class MediaObjectOrphanCleanup(AppDbContext db, S3MediaObjectSto
     internal sealed record Cursor(DateTime CreatedAtUtc, Guid BinaryId);
     internal enum Outcome { Ineligible, Quarantined, AbsenceConfirmed }
 
-    private string Destination => CanonicalHash(store.DestinationFingerprint)
+    internal string Destination => CanonicalHash(store.DestinationFingerprint)
         ? store.DestinationFingerprint! : throw new InvalidOperationException("Object destination is not configured.");
 
-    private DateTime Now
+    internal DateTime Now
     {
         get
         {
@@ -44,7 +44,7 @@ internal sealed class MediaObjectOrphanCleanup(AppDbContext db, S3MediaObjectSto
             !db.MediaBinaries.Any(b => b.Id == j.Id));
         if (after is not null)
         {
-            if (after.CreatedAtUtc.Kind != DateTimeKind.Utc || after.BinaryId == Guid.Empty)
+            if (after.CreatedAtUtc.Kind != DateTimeKind.Utc || after.CreatedAtUtc > cutoffUtc || after.BinaryId == Guid.Empty)
                 throw new ArgumentException("Invalid orphan sweep cursor.");
             query = query.Where(j => j.CreatedAtUtc > after.CreatedAtUtc ||
                 (j.CreatedAtUtc == after.CreatedAtUtc && j.Id.CompareTo(after.BinaryId) > 0));
