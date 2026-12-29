@@ -28,6 +28,14 @@
         Ready = 2,
         Failed = 3
     }
+    // Persisted per variant. ObjectStorage is reserved until the mixed-mode
+    // lifecycle is implemented and its database constraint explicitly upgraded.
+    public enum MediaStorageProvider
+    {
+        Relational = 0,
+        ObjectStorage = 1
+    }
+
     public enum MediaVariantType
     {
         Original = 1,

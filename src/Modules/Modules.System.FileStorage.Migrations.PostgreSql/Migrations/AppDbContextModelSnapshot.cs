@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229111336_AvatarRetention";
+    public override string LastMigrationId => "20261229154042_MediaStorageLocation";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -114,6 +114,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid");
 
+                b.Property<string>("ContentSha256")
+                    .HasMaxLength(64)
+                    .IsUnicode(false)
+                    .HasColumnType("character varying(64)");
+
                 b.Property<string>("ContentType")
                     .IsRequired()
                     .HasMaxLength(150)
@@ -148,6 +153,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("xid")
                     .HasColumnName("xmin");
 
+                b.Property<string>("StorageLocator")
+                    .HasMaxLength(512)
+                    .HasColumnType("character varying(512)");
+
+                b.Property<int>("StorageProvider")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasDefaultValue(0);
+
                 b.Property<int>("VariantType")
                     .HasColumnType("integer");
 
@@ -155,7 +169,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("MediaId");
 
-                b.ToTable("MediaBinary");
+                b.ToTable("MediaBinary", t =>
+                    {
+                        t.HasCheckConstraint("CK_MediaBinary_RelationalStorage", "\"StorageProvider\" = 0 AND \"StorageLocator\" IS NULL");
+                    });
             });
 
         modelBuilder.Entity("Modules.System.FileStorage.Domain.Entities.MediaBinary", b =>
