@@ -1,4 +1,8 @@
 using Application.Shared.Exceptions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Modules.System.Identity.Web.Endpoints;
+using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -111,14 +115,61 @@ public sealed partial class ProviderContractTests
             Assert.Equal(0, writer.Calls);
             Assert.Empty(await mediaDb.Media.AsNoTracking().ToListAsync());
 
-            var first = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(await Replace(before.Profile.Version, png));
+            using var limiter = new AvatarUploadLimiter();
+            var admission = new IdentityAvatarUploadAdmission(owners, limiter);
+            Assert.Equal(AvatarMediaLimits.MaxInputBytes, TenantAvatarUploadReader.MaxRawBodyBytes);
+            var reader = new IdentityUserAvatarMediaReader(repository);
+            DefaultHttpContext Upload(string version, byte[] bytes)
+            {
+                var ctx = new DefaultHttpContext();
+                ctx.Request.ContentType = "image/png";
+                ctx.Request.ContentLength = bytes.Length;
+                ctx.Request.Body = new MemoryStream(bytes);
+                ctx.Request.Headers["If-Match"] = "\"" + version + "\"";
+                return ctx;
+            }
+            static int? Status(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode;
+            var missing = new DefaultHttpContext();
+            Assert.Equal(404, Status(await TenantWorkspace.GetMyAvatar(current, db, reader, missing, default)));
+            Assert.Equal("no-store", missing.Response.Headers.CacheControl.ToString());
+
+            current.InitializeTenant(actor.Id, tenant.Id, [tenant.Id], [], tenant.Id);
+            var denied = Upload(before.Profile.Version, png);
+            Assert.Equal(403, Status(await TenantWorkspace.ReplaceMyAvatar(current, db, writer, admission, denied, default)));
+            Assert.Equal(0, denied.Request.Body.Position);
+            ResetScope();
+            var invalid = Upload("invalid", png);
+            Assert.Equal(400, Status(await TenantWorkspace.ReplaceMyAvatar(current, db, writer, admission, invalid, default)));
+            Assert.Equal(0, invalid.Request.Body.Position);
+            var staleVersion = Convert.ToBase64String(Enumerable.Repeat((byte)255, 8).ToArray());
+            if (staleVersion == before.Profile.Version) staleVersion = "AAAAAAAAAAA=";
+            var stale = Upload(staleVersion, png);
+            Assert.Equal(409, Status(await TenantWorkspace.ReplaceMyAvatar(current, db, writer, admission, stale, default)));
+            Assert.Equal(0, stale.Request.Body.Position);
+            using (var busy1 = limiter.TryAcquire(new(Guid.NewGuid(), other.Id)))
+            using (var busy2 = limiter.TryAcquire(new(Guid.NewGuid(), other.Id)))
+            {
+                var busy = Upload(before.Profile.Version, png);
+                Assert.Equal(429, Status(await TenantWorkspace.ReplaceMyAvatar(current, db, writer, admission, busy, default)));
+                Assert.Equal(0, busy.Request.Body.Position);
+            }
+            var accepted = Upload(before.Profile.Version, png);
+            var profileResult = Assert.IsType<Ok<TenantSelfProfileWriter.Profile>>(
+                await TenantWorkspace.ReplaceMyAvatar(current, db, writer, admission, accepted, default));
+            var first = Assert.IsType<TenantSelfProfileWriter.AvatarBinding>(await Read());
+            Assert.Equal(first.Profile, profileResult.Value);
+            Assert.Equal("no-store", accepted.Response.Headers.CacheControl.ToString());
             var firstId = Assert.IsType<Guid>(first.MediaId);
             Assert.Equal(firstId, await Persisted());
             Assert.Equal(firstId, (await Read())!.MediaId);
             Assert.NotEqual(before.Profile.Version, first.Profile.Version);
             Assert.Equal(before.Profile.UserName, first.Profile.UserName);
             Assert.Equal(before.Profile.FirstName, first.Profile.FirstName);
-            var reader = new IdentityUserAvatarMediaReader(repository);
+            var avatarContext = new DefaultHttpContext();
+            var avatarResult = Assert.IsType<FileStreamHttpResult>(await TenantWorkspace.GetMyAvatar(current, db, reader, avatarContext, default));
+            Assert.Equal("nosniff", avatarContext.Response.Headers["X-Content-Type-Options"].ToString());
+            Assert.Equal("no-store", avatarContext.Response.Headers.CacheControl.ToString());
+            await avatarResult.FileStream.DisposeAsync();
             var preview = await reader.OpenThumbnailAsync(firstId, actor.Id, tenant.Id, default);
             Assert.NotNull(preview);
             await preview!.Content.DisposeAsync();

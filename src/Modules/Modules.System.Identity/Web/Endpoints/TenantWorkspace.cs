@@ -1,4 +1,6 @@
+using Application.Shared.Exceptions;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Configuration;
 using System.Net;
@@ -55,6 +57,16 @@ public static class TenantWorkspace
             .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me", UpdateMyProfile)
             .RequireAuthorization().Produces<TenantSelfProfileWriter.Profile>().WithTags("Tenant Workspace");
+        app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me/avatar", GetMyAvatar)
+            .RequireAuthorization().Produces(StatusCodes.Status200OK, typeof(Stream), "image/webp", "image/jpeg", "image/png")
+            .Produces(StatusCodes.Status403Forbidden).Produces(StatusCodes.Status404NotFound).WithTags("Tenant Workspace");
+        app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me/avatar", ReplaceMyAvatar)
+            .RequireAuthorization().WithMetadata(new RequestSizeLimitAttribute(TenantAvatarUploadReader.MaxRawBodyBytes))
+            .Accepts<byte[]>("image/jpeg", "image/png", "image/webp").Produces<TenantSelfProfileWriter.Profile>()
+            .Produces(StatusCodes.Status400BadRequest).Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status408RequestTimeout).Produces(StatusCodes.Status409Conflict)
+            .Produces(StatusCodes.Status413PayloadTooLarge).Produces(StatusCodes.Status415UnsupportedMediaType)
+            .Produces(StatusCodes.Status429TooManyRequests).WithTags("Tenant Workspace");
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me/password", ChangeMyPassword)
             .RequireAuthorization().RequireRateLimiting("tenant-self-password")
             .Produces(StatusCodes.Status204NoContent).WithTags("Tenant Workspace");
@@ -1005,6 +1017,77 @@ public static class TenantWorkspace
         http.Response.Headers.CacheControl = "no-store";
         var profile = await TenantSelfProfileWriter.ReadAsync(current, db, ct);
         return profile is null ? DeniedAfterAuthentication() : Results.Ok(profile);
+    }
+
+    // Intrinsic self-service like profile/me, not a separately grantable tenant
+    // administration action. The existing cookie bridge validates CSRF/origin
+    // before resolving trusted Identity scope; explicit bearer remains unchanged.
+    public static async Task<IResult> GetMyAvatar(ITenantContext current, IdentityDbContext db,
+        [FromServices] IUserAvatarMediaReader media, HttpContext http, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        var binding = await TenantSelfProfileWriter.ReadAvatarBindingAsync(current, db, ct);
+        if (binding is null) return DeniedAfterAuthentication();
+        if (binding.MediaId is not Guid id || id == Guid.Empty) return Results.NotFound();
+        var thumbnail = await media.OpenThumbnailAsync(id, binding.Profile.Id, binding.Profile.TenantId, ct);
+        if (thumbnail is null) return Results.NotFound();
+        return Results.File(thumbnail.Content, thumbnail.ContentType, enableRangeProcessing: false);
+    }
+
+    public static async Task<IResult> ReplaceMyAvatar(ITenantContext current, IdentityDbContext db,
+        [FromServices] IUserAvatarMediaWriter media, [FromServices] IUserAvatarUploadAdmission admission,
+        HttpContext http, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            // Live scope and optimistic precondition before accepting untrusted bytes.
+            var before = await TenantSelfProfileWriter.ReadAvatarBindingAsync(current, db, ct);
+            if (before is null || !before.Profile.CanEdit) return DeniedAfterAuthentication();
+            var version = TenantAvatarUploadReader.ReadVersion(http.Request);
+            if (version is null) return Results.BadRequest(new { code = "invalid_avatar_version" });
+            if (version != before.Profile.Version)
+                return Results.Conflict(new { code = "avatar_profile_changed" });
+
+            using var permit = admission.TryAcquire();
+            if (permit.Status == AvatarUploadAdmissionStatus.Limited)
+                return Results.Json(new { code = "avatar_rate_limited" }, statusCode: 429);
+            if (permit.Status != AvatarUploadAdmissionStatus.Granted || permit.Lease is null)
+                return DeniedAfterAuthentication();
+
+            var upload = await TenantAvatarUploadReader.ReadAsync(http.Request,
+                Math.Min(admission.MaxInputBytes, TenantAvatarUploadReader.MaxRawBodyBytes), ct);
+            if (upload.StatusCode != StatusCodes.Status200OK)
+                return Results.StatusCode(upload.StatusCode);
+            if (upload.Bytes is null || upload.ExpectedVersion != version)
+                return Results.BadRequest(new { code = "invalid_avatar" });
+
+            if (current.IsFilterDisabled || current.UserId != before.Profile.Id || current.ActiveTenantId != before.Profile.TenantId)
+                return DeniedAfterAuthentication();
+
+            // Existing writer rechecks live scope/version after the read and
+            // after media preparation. Never accept a client media ID.
+            var result = await TenantSelfProfileWriter.ReplaceAvatarAsync(current, db, media,
+                upload.Bytes, upload.ContentType, version, ct);
+            return result is null ? DeniedAfterAuthentication() : Results.Ok(result.Profile);
+        }
+        catch (ForbiddenAccessException) { return DeniedAfterAuthentication(); }
+        catch (UnauthorizedAccessException) { return DeniedAfterAuthentication(); }
+        catch (UserAvatarMediaRejectedException)
+        { return Results.BadRequest(new { code = "invalid_avatar" }); }
+        catch (UserAvatarStorageCapacityException)
+        { return Results.Conflict(new { code = "avatar_capacity" }); }
+        catch (UserAvatarStorageContentionException)
+        { return Results.Json(new { code = "avatar_storage_busy" }, statusCode: 429); }
+        catch (TenantMemberProfileValidationException)
+        { return Results.BadRequest(new { code = "invalid_avatar_version" }); }
+        catch (TenantMemberProfileConflictException)
+        { return Results.Conflict(new { code = "avatar_profile_changed" }); }
+        catch (DbUpdateException)
+        { return Results.Conflict(new { code = "avatar_profile_changed" }); }
+        catch (Exception ex) when (TenantFirstLoginWriter.IsSerializationAbort(ex))
+        { return Results.Conflict(new { code = "avatar_profile_changed" }); }
     }
 
     public static async Task<IResult> ChangeMyPassword(ITenantContext current, IdentityDbContext db,
