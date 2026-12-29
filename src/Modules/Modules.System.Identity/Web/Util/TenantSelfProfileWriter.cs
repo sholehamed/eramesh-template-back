@@ -138,4 +138,82 @@ public static class TenantSelfProfileWriter
             return View(user, true);
         });
     }
+    // Internal only: the existing serialized Profile contract is unchanged.
+    public sealed record AvatarBinding(Profile Profile, Guid? MediaId);
+
+    private static bool SameAvatarScope(ITenantContext current, Guid actor, Guid tenant, bool write) =>
+        !current.IsFilterDisabled && HasScope(current, write) &&
+        current.UserId == actor && current.ActiveTenantId == tenant;
+
+    public static async Task<AvatarBinding?> ReadAvatarBindingAsync(ITenantContext current,
+        IdentityDbContext db, CancellationToken ct)
+    {
+        if (current.IsFilterDisabled || !HasScope(current, false)) return null;
+        var actor = current.UserId!.Value;
+        var tenant = current.ActiveTenantId!.Value;
+        var user = await Eligible(current, db).AsNoTracking().SingleOrDefaultAsync(ct);
+        if (user is null || !SameAvatarScope(current, actor, tenant, false)) return null;
+        return new AvatarBinding(View(user, SameAvatarScope(current, actor, tenant, true) &&
+            TenantSecuritySql.Supports(db)), user.ImageId);
+    }
+
+    /// <summary>
+    /// Preflight the live account/version, prepare exactly one privately owned avatar,
+    /// then bind it using the same serializable profile version and audit boundary.
+    /// No client-provided media, user or tenant ID. Do not retry media creation with
+    /// the Identity execution strategy or delete bytes after an ambiguous commit.
+    /// </summary>
+    public static async Task<AvatarBinding?> ReplaceAvatarAsync(ITenantContext current,
+        IdentityDbContext db, IUserAvatarMediaWriter media, byte[] input, string? contentType,
+        string? expectedVersion, CancellationToken ct)
+    {
+        if (current.IsFilterDisabled || !HasScope(current, true) || !TenantSecuritySql.Supports(db)) return null;
+        if (expectedVersion is not { Length: 12 })
+            throw new TenantMemberProfileValidationException("Invalid profile version.");
+        byte[] version;
+        try { version = Convert.FromBase64String(expectedVersion); }
+        catch (FormatException) { throw new TenantMemberProfileValidationException("Invalid profile version."); }
+        if (version.Length != 8 || Convert.ToBase64String(version) != expectedVersion)
+            throw new TenantMemberProfileValidationException("Invalid profile version.");
+
+        var actor = current.UserId!.Value;
+        var tenant = current.ActiveTenantId!.Value;
+        var before = await ReadAvatarBindingAsync(current, db, ct);
+        if (before is null || !before.Profile.CanEdit || before.Profile.Id != actor ||
+            before.Profile.TenantId != tenant || !SameAvatarScope(current, actor, tenant, true))
+            return null;
+        if (before.Profile.Version != expectedVersion)
+            throw new TenantMemberProfileConflictException();
+
+        // Separate FileStorage persistence. If the second phase fails, the new
+        // media stays private and unbound for future safe reconciliation.
+        var mediaId = await media.PrepareAsync(actor, tenant, input, contentType, ct);
+        if (mediaId == Guid.Empty || mediaId == before.MediaId)
+            throw new InvalidOperationException("Avatar preparation did not return a new media record.");
+        if (!SameAvatarScope(current, actor, tenant, true)) return null;
+        ct.ThrowIfCancellationRequested();
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            if (!SameAvatarScope(current, actor, tenant, true)) return (AvatarBinding?)null;
+            var eligible = Eligible(current, db);
+            var user = await eligible.SingleOrDefaultAsync(ct);
+            if (user is null) return null;
+            await db.Entry(user).ReloadAsync(ct);
+            if (db.Entry(user).State == EntityState.Detached || !await eligible.AnyAsync(ct) ||
+                !SameAvatarScope(current, actor, tenant, true))
+                return null;
+            if (user.RowVersion is null || !user.RowVersion.SequenceEqual(version))
+                throw new TenantMemberProfileConflictException();
+
+            user.ImageId = mediaId;
+            await db.SaveChangesAsync(ct);
+            await TenantMemberLifecycleSql.AuditAsync(db, tenant, actor, actor, "update", ct);
+            if (!SameAvatarScope(current, actor, tenant, true)) return null;
+            await tx.CommitAsync(ct);
+            return new AvatarBinding(View(user, true), mediaId);
+        });
+    }
 }
