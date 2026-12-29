@@ -22,6 +22,7 @@ namespace Modules.System.FileStorage.Infrastructure
                 postgreSqlMigrationsAssembly: postgreSqlMigrationsAssembly);
             services.AddScoped<IMediaRepository, MediaRepository>();
             services.AddScoped<IImageProcessor, SkiaSharpImageProcessor>();
+            services.AddScoped<IAvatarMediaStore, AvatarMediaStore>();
             services.AddScoped<IAvatarMediaWriter, AvatarMediaWriter>();
             services.AddScoped<IAvatarMediaReleaseWriter, AvatarRetentionReleaseWriter>();
             services.AddScoped<IVideoProcessor, FfmpegVideoProcessor>();

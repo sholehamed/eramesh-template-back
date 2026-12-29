@@ -29,6 +29,14 @@ public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMed
         {
             throw new UserAvatarMediaRejectedException();
         }
+        catch (AvatarStorageCapacityException)
+        {
+            throw new UserAvatarStorageCapacityException();
+        }
+        catch (AvatarStorageContentionException)
+        {
+            throw new UserAvatarStorageContentionException();
+        }
     }
     public async Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId,
         CancellationToken cancellationToken)

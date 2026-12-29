@@ -60,7 +60,7 @@ public sealed partial class ProviderContractTests
                 .Select(b => b.Data).SingleAsync());
 
             var owner = new AvatarTestOwnerContext { Write = new(actor, tenant) };
-            var writer = new AvatarMediaWriter(new MediaRepository(db), owner);
+            var writer = new AvatarMediaWriter(new AvatarMediaStore(db, owner), owner);
             var retained = await writer.CreateAsync(bytes, "image/png");
             var released1 = await writer.CreateAsync(bytes, "image/png");
             var released2 = await writer.CreateAsync(bytes, "image/png");

@@ -16,3 +16,13 @@ public sealed class UserAvatarMediaRejectedException : Exception
 {
     public UserAvatarMediaRejectedException() : base("Invalid or unsupported avatar image.") { }
 }
+
+public sealed class UserAvatarStorageCapacityException : Exception
+{
+    public UserAvatarStorageCapacityException() : base("Avatar storage capacity reached.") { }
+}
+
+public sealed class UserAvatarStorageContentionException : Exception
+{
+    public UserAvatarStorageContentionException() : base("Avatar storage is busy. Retry later.") { }
+}

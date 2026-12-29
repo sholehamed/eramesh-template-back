@@ -21,6 +21,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
 
         public async Task AddAsync(Media media, CancellationToken cancellationToken = default)
         {
+            if (media.Purpose != MediaPurpose.General)
+                throw new InvalidOperationException("Dedicated media requires its dedicated storage path.");
             await _context.Media.AddAsync(media, cancellationToken);
         }
 

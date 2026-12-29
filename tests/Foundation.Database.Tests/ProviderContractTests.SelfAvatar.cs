@@ -64,7 +64,7 @@ public sealed partial class ProviderContractTests
             var repository = new MediaRepository(mediaDb);
             var releases = new AvatarRetentionReleaseWriter(mediaDb, owners);
             IdentityUserAvatarMediaWriter Bridge(IdentityDbContext identity) =>
-                new(new AvatarMediaWriter(repository, owners), owners, releases, identity,
+                new(new AvatarMediaWriter(new AvatarMediaStore(mediaDb, owners), owners), owners, releases, identity,
                     NullLogger<IdentityUserAvatarMediaWriter>.Instance);
             var bridge = Bridge(db);
             var writer = new ObservedAvatarPreparation(bridge);

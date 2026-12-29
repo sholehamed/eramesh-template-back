@@ -18,4 +18,7 @@ public static class AvatarMediaLimits
     public const int MaxDimension = 2048;
     public const int MaxOptimizedBytes = 4 * 1024 * 1024;
     public const int MaxThumbnailBytes = 512 * 1024;
+    // Temporary operational guard, independent of commercial plan quotas.
+    public const int MaxStoredPerUser = 8;
+    public const int MaxStoredPerTenant = 128;
 }
