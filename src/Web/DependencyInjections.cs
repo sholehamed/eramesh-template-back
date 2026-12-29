@@ -6,6 +6,8 @@ using Infrastructure.Shared.Persistence;
 using Modules.System.FileStorage;
 using Modules.System.Bff;
 using Server.Bff;
+using Server.Media;
+using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.Observability;
 using Modules.System.Identity;
 using Modules.System.Identity.Migrations.PostgreSql;
@@ -45,6 +47,7 @@ namespace Server
                 prepareSchema: builder.Environment.IsDevelopment());
             builder.Services.AddIdentityModule(builder.Configuration, builder.Environment,
                 typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
+            builder.Services.AddScoped<IMediaOwnerContext, IdentityMediaOwnerContext>();
             builder.Services.AddConfiguredBffAtomicTicketStore(builder.Configuration);
             builder.Services.AddBffAuthentication(builder.Configuration, builder.Environment);
             if (builder.Configuration.GetValue<bool>("Identity:Bff:Enabled"))

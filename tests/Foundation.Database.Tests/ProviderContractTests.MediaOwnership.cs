@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Modules.System.FileStorage.Domain.Common;
+using Modules.System.FileStorage.Application.Abstraction.Interfaces;
+using Modules.System.FileStorage.Infrastructure.Persistence.Repositories;
 using Modules.System.FileStorage.Domain.Entities;
 using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Migrations.PostgreSql;
@@ -77,6 +79,24 @@ public sealed partial class ProviderContractTests
                 "application/octet-stream", 1, MediaType.File, Guid.Empty, null));
             Assert.Throws<ArgumentException>(() => Media.CreateOwned(Guid.NewGuid(), "x.bin",
                 "application/octet-stream", 1, MediaType.File, ownerId, Guid.Empty));
+
+            // Exercise the same metadata-only predicate on both real engines.
+            db.ChangeTracker.Clear();
+            var repository = new MediaRepository(db);
+            var systemOwner = new MediaOwnerScope(ownerId, null);
+            var tenantOwner = new MediaOwnerScope(ownerId, tenantId);
+            Assert.True(await repository.IsOwnedByAsync(system.Id, systemOwner));
+            Assert.True(await repository.IsOwnedByAsync(tenant.Id, tenantOwner));
+            Assert.False(await repository.IsOwnedByAsync(system.Id, tenantOwner));
+            Assert.False(await repository.IsOwnedByAsync(tenant.Id, systemOwner));
+            Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(Guid.NewGuid(), tenantId)));
+            Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(ownerId, Guid.NewGuid())));
+            Assert.False(await repository.IsOwnedByAsync(oldId, systemOwner));
+            Assert.False(await repository.IsOwnedByAsync(oldId, tenantOwner));
+            Assert.False(await repository.IsOwnedByAsync(Guid.NewGuid(), tenantOwner));
+            Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(Guid.Empty, tenantId)));
+            Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(ownerId, Guid.Empty)));
+            Assert.Empty(db.ChangeTracker.Entries());
 
             using var invalidConnection = database.CreateConnection();
             // The database rejects impossible shapes independently of domain code.
