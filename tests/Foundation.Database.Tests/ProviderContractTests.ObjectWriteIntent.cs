@@ -2,6 +2,8 @@ using System.Data.Common;
 using Dapper;
 using Infrastructure.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.FileStorage.Domain.Common;
 using Modules.System.FileStorage.Domain.Entities;
@@ -24,7 +26,11 @@ public sealed partial class ProviderContractTests
         await using var db = new AppDbContext(options.Options);
         try
         {
-            await db.Database.MigrateAsync();
+            // Create a reservation under the previous schema before upgrading.
+            var previous = database.Provider == DatabaseProvider.PostgreSql
+                ? "20261229164555_MediaObjectWriteIntent"
+                : "20261229164623_MediaObjectWriteIntent";
+            await db.GetService<IMigrator>().MigrateAsync(previous);
             var owner = new MediaOwnerScope(Guid.NewGuid(), Guid.NewGuid());
             byte[] data = [1, 2, 3, 255];
             var media = Media.CreateOwned(Guid.NewGuid(), "fixture.bin", "application/octet-stream", data.LongLength,
@@ -82,12 +88,26 @@ public sealed partial class ProviderContractTests
             Assert.Null(relational.StorageLocator);
             Assert.Equal(data, relational.Data);
 
-            // Verification cannot be forged early via SQL; no application transition yet.
+            // Upgrade must preserve the pending reservation and original bytes.
+            await db.Database.MigrateAsync();
+            var upgraded = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync();
+            Assert.Equal(intent.CreatedAtUtc, upgraded.CreatedAtUtc);
+            Assert.Equal(intent.StorageLocator, upgraded.StorageLocator);
+            Assert.Null(upgraded.VerifiedAtUtc);
+
+            // A mismatched journal identity cannot be marked verified.
+            var mismatched = new MediaObjectWriteIntent(intent.Id, intent.MediaId, intent.OwnerUserId,
+                intent.OwnerTenantId, intent.VariantType, intent.StorageLocator, new string('B', 64),
+                intent.ContentLength, intent.ContentSha256, intent.CreatedAtUtc);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => journal.RecordVerifiedCopyAsync(mismatched));
+            Assert.Null((await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync()).VerifiedAtUtc);
+
+            // Even direct SQL cannot record verification before reservation time.
             string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
             using (var connection = database.CreateConnection())
                 await Assert.ThrowsAnyAsync<DbException>(() => connection.ExecuteAsync(
                     $"UPDATE {Q("MediaObjectWriteIntent")} SET {Q("VerifiedAtUtc")} = @Now WHERE {Q("Id")} = @Id",
-                    new { Now = DateTime.UtcNow, Id = binary.Id }));
+                    new { Now = intent.CreatedAtUtc.AddDays(-1), Id = binary.Id }));
 
             // Natural source deletion must NOT cascade away a possibly written key.
             Assert.Equal(1, await db.Media.Where(x => x.Id == media.Id).ExecuteDeleteAsync());

@@ -57,6 +57,7 @@ public sealed partial class ProviderContractTests
             Assert.Equal(0, client.GetCalls);
             await Assert.ThrowsAsync<IOException>(() => copy.CopyAndVerifyAsync(media.Id, binary.Id, owner));
             Assert.Equal(1, client.PutCalls);
+            Assert.Null((await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync()).VerifiedAtUtc);
             Assert.Equal(data, client.Body);
             Assert.Equal(MediaObjectAddress.Create(owner, media.Id, binary.Id, MediaVariantType.Original).Key, client.Key);
 
@@ -64,10 +65,30 @@ public sealed partial class ProviderContractTests
             await using (var restarted = new AppDbContext(options.Options))
             {
                 var retry = new MediaObjectCopyExecutor(restarted, store);
-                Assert.True(await retry.CopyAndVerifyAsync(media.Id, binary.Id, owner));
+                await using (var competing = new AppDbContext(options.Options))
+                {
+                    var recovered = await Task.WhenAll(
+                        retry.CopyAndVerifyAsync(media.Id, binary.Id, owner),
+                        new MediaObjectCopyExecutor(competing, store).CopyAndVerifyAsync(media.Id, binary.Id, owner));
+                    Assert.All(recovered, value => Assert.True(value));
+                }
                 Assert.Equal(1, client.PutCalls);
-                Assert.Equal(2, client.GetCalls);
-                Assert.Null((await restarted.Set<MediaObjectWriteIntent>().SingleAsync()).VerifiedAtUtc);
+                Assert.Equal(3, client.GetCalls);
+                var verified = await restarted.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync();
+                Assert.NotNull(verified.VerifiedAtUtc);
+                Assert.True(verified.VerifiedAtUtc!.Value >= verified.CreatedAtUtc);
+
+                // A fresh worker sees the durable marker but still reads the object,
+                // and verification retries never move the original timestamp.
+                await using (var again = new AppDbContext(options.Options))
+                {
+                    Assert.True(await new MediaObjectCopyExecutor(again, store)
+                        .CopyAndVerifyAsync(media.Id, binary.Id, owner));
+                    Assert.Equal(verified.VerifiedAtUtc,
+                        (await again.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync()).VerifiedAtUtc);
+                }
+                Assert.Equal(1, client.PutCalls);
+                Assert.Equal(4, client.GetCalls);
                 var stored = await restarted.MediaBinaries.AsNoTracking().SingleAsync(b => b.Id == binary.Id);
                 Assert.Equal(data, stored.Data);
                 Assert.Equal(MediaStorageProvider.Relational, stored.StorageProvider);
@@ -84,9 +105,27 @@ public sealed partial class ProviderContractTests
                 var calls = client.GetCalls;
                 await Assert.ThrowsAsync<IOException>(() => retry.CopyAndVerifyAsync(media.Id, binary.Id, owner));
                 Assert.Equal(calls, client.GetCalls);
+                Assert.Equal(verified.VerifiedAtUtc,
+                    (await restarted.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync()).VerifiedAtUtc);
+
+                // Normal first PUT plus successful readback also commits a marker.
+                client.Body = null;
+                client.LoseAcknowledgement = false;
+                client.BeforePut = async () =>
+                {
+                    await using var independent = new AppDbContext(options.Options);
+                    Assert.Null((await independent.Set<MediaObjectWriteIntent>()
+                        .SingleAsync(x => x.Id == other.Id)).VerifiedAtUtc);
+                };
+                Assert.True(await retry.CopyAndVerifyAsync(media.Id, other.Id, owner));
+                Assert.Equal(2, client.PutCalls);
+                Assert.NotNull((await restarted.Set<MediaObjectWriteIntent>().AsNoTracking()
+                    .SingleAsync(x => x.Id == other.Id)).VerifiedAtUtc);
+                calls = client.GetCalls;
                 await restarted.Media.Where(m => m.Id == media.Id).ExecuteDeleteAsync();
                 Assert.False(await retry.CopyAndVerifyAsync(media.Id, binary.Id, owner));
-                Assert.True(await restarted.Set<MediaObjectWriteIntent>().AnyAsync(x => x.Id == binary.Id));
+                Assert.Equal(verified.VerifiedAtUtc, (await restarted.Set<MediaObjectWriteIntent>().AsNoTracking()
+                    .SingleAsync(x => x.Id == binary.Id)).VerifiedAtUtc);
                 Assert.Equal(calls, client.GetCalls);
             }
         }
@@ -101,10 +140,12 @@ public sealed partial class ProviderContractTests
         new AmazonS3Config { ServiceURL = "https://storage.invalid", ForcePathStyle = true, AuthenticationRegion = "us-east-1" })
     {
         public int PutCalls { get; private set; }
-        public int GetCalls { get; private set; }
+        private int getCalls;
+        public int GetCalls => Volatile.Read(ref getCalls);
         public string? Key { get; private set; }
         public byte[]? Body { get; set; }
         public Func<Task>? BeforePut { get; set; }
+        public bool LoseAcknowledgement { get; set; } = true;
 
         public override async Task<PutObjectResponse> PutObjectAsync(PutObjectRequest request, CancellationToken cancellationToken = default)
         {
@@ -116,12 +157,14 @@ public sealed partial class ProviderContractTests
             await request.InputStream.CopyToAsync(buffer, cancellationToken);
             Key = request.Key;
             Body = buffer.ToArray();
-            throw new IOException("Fixture: acknowledgement lost after persistence.");
+            if (LoseAcknowledgement)
+                throw new IOException("Fixture: acknowledgement lost after persistence.");
+            return new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK };
         }
 
         public override Task<GetObjectResponse> GetObjectAsync(GetObjectRequest request, CancellationToken cancellationToken = default)
         {
-            GetCalls++;
+            Interlocked.Increment(ref getCalls);
             if (Body is null)
                 return Task.FromException<GetObjectResponse>(new AmazonS3Exception("Fixture key absent")
                     { StatusCode = HttpStatusCode.NotFound, ErrorCode = "NoSuchKey" });

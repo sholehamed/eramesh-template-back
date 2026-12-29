@@ -7,8 +7,8 @@ using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories;
 
-// Internal reservation only: no SDK call or storage cutover in this increment.
-// A future executor must reserve durably before any external write.
+// Internal journal; never publishes a locator or removes relational bytes.
+// Only the copy executor records verification after full object readback.
 internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
 {
     internal async Task<MediaObjectWriteIntent?> ReserveAsync(Guid mediaId, Guid binaryId,
@@ -18,9 +18,7 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
             owner.TenantId == Guid.Empty || !CanonicalHash(destinationFingerprint))
             throw new ArgumentException("Invalid object write reservation.");
 
-        if (db.Database.CurrentTransaction is not null || global::System.Transactions.Transaction.Current is not null ||
-            db.ChangeTracker.HasChanges())
-            throw new InvalidOperationException("Reservation requires an independent clean context.");
+        RequireIndependentContext();
 
         var kind = owner.TenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser;
         // Project only trusted metadata, never load Data or accept a caller key/hash.
@@ -60,7 +58,61 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
             source.ContentSha256!, now);
         db.Set<MediaObjectWriteIntent>().Add(intent);
         await db.SaveChangesAsync(ct);
+        db.Entry(intent).State = EntityState.Detached;
         return intent;
+    }
+
+    // Record the first successful full readback, not a publication flag or a
+    // guarantee of future object availability. A deleted source may leave an
+    // orphan; recording its copy fact preserves reconciliation evidence.
+    // Called only after independently verified object bytes.
+    internal async Task RecordVerifiedCopyAsync(MediaObjectWriteIntent intent, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        RequireIndependentContext();
+
+        var query = db.Set<MediaObjectWriteIntent>().AsNoTracking().Where(x => x.Id == intent.Id);
+        var persisted = await query.SingleOrDefaultAsync(ct);
+        if (!SameIdentity(persisted, intent))
+            throw new InvalidOperationException("Object verification conflicts with persisted intent.");
+        if (persisted!.VerifiedAtUtc is not null)
+            return; // Caller has reverified current bytes, preserve the first verification time.
+
+        var now = DateTime.UtcNow;
+        now = now.AddTicks(-(now.Ticks % 10));
+        if (now < intent.CreatedAtUtc)
+            throw new InvalidOperationException("Object verification clock predates reservation.");
+
+        // Conditional transition on the entire immutable identity, not just ID.
+        // Concurrent verifiers may race; exactly one sets the first timestamp.
+        var changed = await query.Where(x => x.VerifiedAtUtc == null &&
+            x.MediaId == intent.MediaId && x.OwnerUserId == intent.OwnerUserId &&
+            x.OwnerTenantId == intent.OwnerTenantId && x.VariantType == intent.VariantType &&
+            x.StorageLocator == intent.StorageLocator && x.DestinationFingerprint == intent.DestinationFingerprint &&
+            x.ContentLength == intent.ContentLength && x.ContentSha256 == intent.ContentSha256 &&
+            x.CreatedAtUtc == intent.CreatedAtUtc)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.VerifiedAtUtc, (DateTime?)now), ct);
+        if (changed == 1)
+            return;
+
+        persisted = await query.SingleOrDefaultAsync(ct);
+        if (!SameIdentity(persisted, intent) || persisted!.VerifiedAtUtc is null)
+            throw new InvalidOperationException("Object verification was not durably recorded.");
+    }
+
+    private static bool SameIdentity(MediaObjectWriteIntent? persisted, MediaObjectWriteIntent expected) =>
+        persisted is not null && persisted.Id == expected.Id && persisted.MediaId == expected.MediaId &&
+        persisted.OwnerUserId == expected.OwnerUserId && persisted.OwnerTenantId == expected.OwnerTenantId &&
+        persisted.VariantType == expected.VariantType && persisted.StorageLocator == expected.StorageLocator &&
+        persisted.DestinationFingerprint == expected.DestinationFingerprint &&
+        persisted.ContentLength == expected.ContentLength && persisted.ContentSha256 == expected.ContentSha256 &&
+        persisted.CreatedAtUtc == expected.CreatedAtUtc;
+
+    private void RequireIndependentContext()
+    {
+        if (db.Database.CurrentTransaction is not null || global::System.Transactions.Transaction.Current is not null ||
+            db.ChangeTracker.HasChanges())
+            throw new InvalidOperationException("Object journal requires an independent clean context.");
     }
 
     private static bool CanonicalHash(string? value) =>

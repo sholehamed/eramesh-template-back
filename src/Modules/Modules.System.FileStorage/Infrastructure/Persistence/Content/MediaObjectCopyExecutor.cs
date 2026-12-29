@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Content;
 
 // Internal, not registered or scheduled. A true result confirms current object
-// bytes only; the journal remains pending and the relational row authoritative.
+// bytes and a durable verification fact; the relational row remains authoritative.
 internal sealed class MediaObjectCopyExecutor(AppDbContext db, S3MediaObjectStore store)
 {
     // Match the existing buffered upload ceiling. Larger processed/legacy
@@ -49,18 +49,22 @@ internal sealed class MediaObjectCopyExecutor(AppDbContext db, S3MediaObjectStor
             }
 
             // Revalidate after closing the read connection. A later source
-            // deletion is safe for now: the independent pending intent survives,
+            // deletion leaves an independent journal for reconciliation,
             // and no locator is published or relational bytes deleted here.
             if (await journal.ReserveAsync(mediaId, binaryId, owner, fingerprint, ct) is null)
                 return false;
 
             // Recover a successful PUT whose acknowledgement was lost, or an
             // earlier verified copy. Never overwrite or accept a corrupt key.
-            if (await store.TryConfirmAsync(address, intent.ContentLength, intent.ContentSha256, ct))
-                return true;
+            if (!await store.TryConfirmAsync(address, intent.ContentLength, intent.ContentSha256, ct))
+            {
+                using var spool = new MemoryStream(bytes, writable: false);
+                await store.PutVerifiedAsync(address, spool, intent.ContentLength, intent.ContentSha256, ct);
+            }
 
-            using var spool = new MemoryStream(bytes, writable: false);
-            await store.PutVerifiedAsync(address, spool, intent.ContentLength, intent.ContentSha256, ct);
+            // Do not return success until verification is durably recorded.
+            // If this write fails after S3 succeeded, a fresh retry rechecks S3.
+            await journal.RecordVerifiedCopyAsync(intent, ct);
             return true;
         }
         finally

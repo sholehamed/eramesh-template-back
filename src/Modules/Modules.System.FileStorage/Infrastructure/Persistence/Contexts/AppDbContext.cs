@@ -56,14 +56,14 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 $"{Q("StorageProvider")} = 0 AND {Q("StorageLocator")} IS NULL"));
 
             // Write-ahead identity is durable even if the source disappears.
-            // No external publication is possible yet; verification remains reserved.
+            // Verification is a first readback fact, not an external publication flag.
             modelBuilder.Entity<MediaObjectWriteIntent>().ToTable("MediaObjectWriteIntent", table =>
                 table.HasCheckConstraint("CK_MediaObjectWriteIntent_Shape",
                     $"{Q("Id")} <> {empty} AND {Q("MediaId")} <> {empty} AND {Q("OwnerUserId")} <> {empty} AND " +
                     $"({Q("OwnerTenantId")} IS NULL OR {Q("OwnerTenantId")} <> {empty}) AND " +
                     $"{Q("VariantType")} IN (1, 2, 3) AND {Q("ContentLength")} > 0 AND " +
                     $"{Q("StorageLocator")} <> '' AND {Q("ContentSha256")} <> '' AND {Q("DestinationFingerprint")} <> '' AND " +
-                    $"{Q("VerifiedAtUtc")} IS NULL"));
+                    $"({Q("VerifiedAtUtc")} IS NULL OR {Q("VerifiedAtUtc")} >= {Q("CreatedAtUtc")})"));
 
             if (Database.IsNpgsql())
             {

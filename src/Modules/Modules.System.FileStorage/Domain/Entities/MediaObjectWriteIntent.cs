@@ -33,6 +33,6 @@ internal sealed class MediaObjectWriteIntent : Entity
     public long ContentLength { get; private set; }
     public string ContentSha256 { get; private set; } = null!;
     public DateTime CreatedAtUtc { get; private set; }
-    // Reserved for a future verified readback transition; not a publish flag.
+    // First complete verified readback, not a publish flag or freshness guarantee.
     public DateTime? VerifiedAtUtc { get; private set; }
 }
