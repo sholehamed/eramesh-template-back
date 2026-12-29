@@ -20,8 +20,11 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
 {
     public int Order => 10;
 
-    public async Task SeedAsync(IServiceProvider services)
+    public Task SeedAsync(IServiceProvider services) => SeedAsync(services, CancellationToken.None);
+
+    internal async Task SeedAsync(IServiceProvider services, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var db = services.GetRequiredService<IdentityDbContext>();
         var hasher = services.GetRequiredService<IPasswordHasher<User>>();
         var applications = services.GetRequiredService<IOpenIddictApplicationManager>();
@@ -30,19 +33,21 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
 
         var product = ProductConfiguration.Read(configuration, environment.IsDevelopment());
 
-        await SeedOpenIddictAsync(applications);
-        await OpenIddictBffClientSeeder.SeedAsync(applications, configuration, environment);
+        await SeedOpenIddictAsync(applications, ct);
+        await OpenIddictBffClientSeeder.SeedAsync(applications, configuration, environment, ct);
 
         // The stable Master storage scope is always required; new catalog
         // definitions and Master-role permissions are added ONLY to a fresh DB.
         // On restarts or preexisting installations do not revive revoked grants.
         var master = await EnsureMasterTenantAsync(db, product,
-            configuration["Tenant:WorkspaceBaseDomain"] is not null);
+            configuration["Tenant:WorkspaceBaseDomain"] is not null, ct);
 
-        await InitialAccessBootstrap.SeedFreshInstallAsync(db);
+        await InitialAccessBootstrap.SeedFreshInstallAsync(db, ct);
         // Historical platform keys still need additive definition-only support
         // for existing databases. This never assigns a Role/UserPermission.
+        ct.ThrowIfCancellationRequested();
         await PlatformPermissionCatalogSeeder.SeedDefinitionsAsync(db);
+        ct.ThrowIfCancellationRequested();
 
         if (!environment.IsDevelopment())
         {
@@ -52,7 +57,7 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
             // and menu catalog. Never manufacture a default password; never
             // recreate or re-grant an existing administrator on restart.
             await InitialSystemAdministratorBootstrap.CreateOnceAsync(
-                db, hasher, configuration);
+                db, hasher, configuration, ct);
             return;
         }
 
@@ -73,7 +78,7 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
             await SeedDisposableE2EAsync(db, hasher, password, master.Id);
     }
 
-    private static async Task SeedOpenIddictAsync(IOpenIddictApplicationManager applicationManager)
+    private static async Task SeedOpenIddictAsync(IOpenIddictApplicationManager applicationManager, CancellationToken ct)
     {
         var descriptor = new OpenIddictApplicationDescriptor
         {
@@ -97,10 +102,10 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
             }
         };
 
-        var exists = await applicationManager.FindByClientIdAsync(descriptor.ClientId);
+        var exists = await applicationManager.FindByClientIdAsync(descriptor.ClientId, ct);
         if (exists is null)
         {
-            await applicationManager.CreateAsync(descriptor);
+            await applicationManager.CreateAsync(descriptor, ct);
         }
         else
         {
@@ -108,11 +113,11 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
             // Preserve all existing secrets, grants, redirects and custom settings
             // instead of overwriting it with the default seed descriptor.
             var existingDescriptor = new OpenIddictApplicationDescriptor();
-            await applicationManager.PopulateAsync(existingDescriptor, exists);
+            await applicationManager.PopulateAsync(existingDescriptor, exists, ct);
 
             if (existingDescriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Revocation))
             {
-                await applicationManager.UpdateAsync(exists, existingDescriptor);
+                await applicationManager.UpdateAsync(exists, existingDescriptor, ct);
             }
         }
     }
@@ -152,21 +157,21 @@ public sealed class DefaultIdentitySeedContributor : ISeedContributor
     }
 
     internal static async Task<Tenant> EnsureMasterTenantAsync(
-        IdentityDbContext db, ProductConfiguration product, bool hasConfiguredDomain)
+        IdentityDbContext db, ProductConfiguration product, bool hasConfiguredDomain, CancellationToken ct = default)
     {
         // The ID, not mutable product metadata, identifies the platform scope.
         // Never rename, rebind, reactivate or recreate an existing Master Tenant.
         var existing = await db.Tenants.IgnoreQueryFilters()
-            .SingleOrDefaultAsync(t => t.Id == DefaultSeedData.MasterTenantId);
+            .SingleOrDefaultAsync(t => t.Id == DefaultSeedData.MasterTenantId, ct);
         if (existing is not null) return existing;
 
         var seed = DefaultSeedData.CreateMasterTenant(product, hasConfiguredDomain);
         if (await db.Tenants.IgnoreQueryFilters().AnyAsync(t =>
-                t.Slug == seed.Slug || (seed.Domain != null && t.Domain == seed.Domain)))
+                t.Slug == seed.Slug || (seed.Domain != null && t.Domain == seed.Domain), ct))
             throw new InvalidOperationException(
                 "The configured Master Tenant slug or domain belongs to another tenant.");
         db.Tenants.Add(seed);
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(ct);
         return seed;
     }
 

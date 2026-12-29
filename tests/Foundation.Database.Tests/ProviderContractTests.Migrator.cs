@@ -1,4 +1,8 @@
 using EraMesh.Deployment;
+using Microsoft.AspNetCore.Identity;
+using Modules.System.Identity.Domain.Entities;
+using Modules.System.Identity.Infrastructure.Persistence;
+using OpenIddict.EntityFrameworkCore.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -15,7 +19,7 @@ namespace Foundation.Database.Tests;
 public sealed partial class ProviderContractTests
 {
     [Fact]
-    public async Task Deployment_migrator_locks_preflights_and_applies_both_module_ledgers_without_seeding()
+    public async Task Deployment_migrator_locks_migrates_and_bootstraps_only_explicit_core_data()
     {
         var database = CreateDisposableDatabase();
         using var configurationConnection = database.CreateConnection();
@@ -67,6 +71,60 @@ public sealed partial class ProviderContractTests
 
             var repeated = await DeploymentMigrationRunner.RunAsync(Config(false));
             Assert.Equal(first, repeated);
+
+            // The schema-only mode above did not seed anything. Bootstrap
+            // validates explicit initial credentials before touching core rows.
+            values["Product:Key"] = "fixture-product";
+            values["Product:DisplayName"] = "Fixture Product";
+            values["Tenant:WorkspaceBaseDomain"] = "fixture.example.test";
+            values["Identity:E2E:Enabled"] = "true"; // must never activate sample users in the job
+            values["Identity:Bff:Enabled"] = "true";
+            values["Identity:Bff:ClientId"] = "fixture-browser";
+            values["Identity:Bff:ClientSecret"] = "synthetic-only-bff-client-secret-0123456789";
+            values["Identity:Bff:RedirectUris:0"] = "https://fixture.example.test/signin-oidc";
+
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DeploymentMigrationRunner.BootstrapAsync(Config(false)));
+            Assert.Empty(await identity.Tenants.AsNoTracking().ToListAsync());
+            values["Identity:Bootstrap:InitialSystemAdmin:Enabled"] = "true";
+            values["Identity:Bootstrap:InitialSystemAdmin:UserName"] = "fixture-owner";
+            values["Identity:Bootstrap:InitialSystemAdmin:Email"] = "owner@fixture.example.test";
+            values["Identity:Bootstrap:InitialSystemAdmin:Password"] = "weak";
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DeploymentMigrationRunner.BootstrapAsync(Config(false)));
+            Assert.Empty(await identity.Tenants.AsNoTracking().ToListAsync());
+
+            const string password = "SyntheticTest!Credential93";
+            values["Identity:Bootstrap:InitialSystemAdmin:Password"] = password;
+            Assert.Equal(first, await DeploymentMigrationRunner.BootstrapAsync(Config(false)));
+            var master = await identity.Tenants.AsNoTracking().SingleAsync();
+            Assert.Equal(DefaultSeedData.MasterTenantId, master.Id);
+            Assert.Equal("fixture-product", master.Slug);
+            Assert.Equal("fixture.example.test", master.Domain);
+            var admin = await identity.Users.SingleAsync();
+            Assert.Equal(UserType.System, admin.UserType);
+            Assert.Equal("FIXTURE-OWNER", admin.NormalizedUserName);
+            Assert.Equal(PasswordVerificationResult.Success,
+                new PasswordHasher<User>().VerifyHashedPassword(admin, admin.PasswordHash!, password));
+            Assert.Single(await identity.UserRoles.IgnoreQueryFilters(["tenant"]).AsNoTracking().ToListAsync());
+            var client = await identity.Set<OpenIddictEntityFrameworkCoreApplication>().AsNoTracking()
+                .SingleAsync(x => x.ClientId == "fixture-browser");
+            Assert.NotNull(client.ClientSecret);
+            Assert.NotEqual(values["Identity:Bff:ClientSecret"], client.ClientSecret);
+
+            // Removing install-only credentials must allow a rerun; an
+            // explicitly disabled account is never revived or reset.
+            var hash = admin.PasswordHash;
+            admin.IsActive = false;
+            await identity.SaveChangesAsync();
+            identity.ChangeTracker.Clear();
+            values["Identity:Bootstrap:InitialSystemAdmin:Enabled"] = "false";
+            values.Remove("Identity:Bootstrap:InitialSystemAdmin:Password");
+            Assert.Equal(first, await DeploymentMigrationRunner.BootstrapAsync(Config(false)));
+            var after = await identity.Users.AsNoTracking().SingleAsync();
+            Assert.Equal(admin.Id, after.Id);
+            Assert.False(after.IsActive);
+            Assert.Equal(hash, after.PasswordHash);
 
             // A deployment using an older artifact must not treat a newer
             // schema history as current, even with no known pending migrations.

@@ -119,3 +119,15 @@ References: [ASP.NET Core Data Protection configuration](https://learn.microsoft
 ### Schema-only Migrator checkpoint
 
 The separate Migrator image now accepts `migrate` (e.g. `dotnet Migrator.dll migrate`); no command defaults to schema mutation. Set `Database__Provider=PostgreSql|SqlServer` and `ConnectionStrings__Application` using runtime-only migration privileges and a pre-created target database. On an initial or legacy installation that has not applied the reviewed normalized Permission.Code migration, explicitly approve `Identity__PlatformPermissions__AllowCodeUniquenessMigration=true` after reviewing the target. Without approval the job fails before schema writes. The job holds a database-local session lock, applies Identity then Media, verifies ledgers and exits nonzero on failure. A partial failure across module migrations is not a transactional rollback of the full deployment; inspect sanitized evidence and rerun the same approved version. Do not start the API after failure or assume a successful schema-only run has provisioned any login/seeds, BFF sessions or Hangfire storage. Those steps and the production runtime gate remain open.
+
+
+### Core Seed and initial System administrator
+
+Run the explicit `bootstrap` command with the schema-only job settings and installation metadata (`Product__Key`, `Product__DisplayName`, `Tenant__WorkspaceBaseDomain`). When there has never been a System identity, provide the following install-job-only runtime secrets/settings:
+
+- `Identity__Bootstrap__InitialSystemAdmin__Enabled=true`
+- `Identity__Bootstrap__InitialSystemAdmin__UserName`
+- `Identity__Bootstrap__InitialSystemAdmin__Email`
+- `Identity__Bootstrap__InitialSystemAdmin__Password` (15–128 characters, letters/digits/symbols, must not contain username; use an independently generated strong secret)
+
+Use the existing BFF client settings when BFF is enabled (client ID, high-entropy secret, exact redirect URIs). Bootstrap seeds Master, reviewed permissions/menus and the one-time System administrator via the same trusted Identity scope; the command never runs Development user/sample seed, even if a development environment variable is present. Remove the initial admin password and disable its opt-in after success; do not pass it to the API runtime. Rerunning will not reset or reactivate existing users. A partial failure across seed contributors is not a guaranteed atomic full-install rollback; inspect evidence and use the reviewed reconciliation path if the first-install catalog is incomplete. BFF/Hangfire DDL and runtime startup transition remain separate; this is not a customer deployment authorization.

@@ -11,12 +11,22 @@ namespace EraMesh.Deployment;
 
 public sealed record DeploymentMigrationResult(int IdentityApplied, int MediaApplied);
 
-/// <summary>Schema-only deployment stage; no HTTP host, workers or seed execution.</summary>
+/// <summary>Explicit schema or schema-and-core-seed deployment; no HTTP host or workers.</summary>
 public static class DeploymentMigrationRunner
 {
-    public static async Task<DeploymentMigrationResult> RunAsync(
+    public static Task<DeploymentMigrationResult> RunAsync(
         IConfiguration configuration, CancellationToken cancellationToken = default)
+        => RunCoreAsync(configuration, bootstrap: false, cancellationToken);
+
+    public static Task<DeploymentMigrationResult> BootstrapAsync(
+        IConfiguration configuration, CancellationToken cancellationToken = default)
+        => RunCoreAsync(configuration, bootstrap: true, cancellationToken);
+
+    private static async Task<DeploymentMigrationResult> RunCoreAsync(
+        IConfiguration configuration, bool bootstrap, CancellationToken cancellationToken)
     {
+        if (bootstrap)
+            _ = Web.Shared.Util.ProductConfiguration.Read(configuration, development: false);
         if (string.IsNullOrWhiteSpace(configuration["Database:Provider"]))
             throw new InvalidOperationException("Database:Provider is required for the deployment migrator.");
         var database = DatabaseConfiguration.Read(configuration);
@@ -49,6 +59,9 @@ public static class DeploymentMigrationRunner
 
         await VerifyCurrentLedgerAsync(identity, cancellationToken);
         await VerifyCurrentLedgerAsync(media, cancellationToken);
+        if (bootstrap)
+            await DeploymentCoreSeed.RunAsync(configuration, connection, cancellationToken);
+
         return new DeploymentMigrationResult(
             (await identity.Database.GetAppliedMigrationsAsync(cancellationToken)).Count(),
             (await media.Database.GetAppliedMigrationsAsync(cancellationToken)).Count());

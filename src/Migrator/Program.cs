@@ -2,9 +2,9 @@ using EraMesh.Deployment;
 using Microsoft.Extensions.Configuration;
 using System.Runtime.InteropServices;
 
-if (args is not ["migrate"])
+if (args is not ["migrate" or "bootstrap"])
 {
-    Console.Error.WriteLine("Usage: dotnet Migrator.dll migrate (runtime environment configuration only).");
+    Console.Error.WriteLine("Usage: dotnet Migrator.dll migrate|bootstrap (runtime environment configuration only).");
     return 2;
 }
 
@@ -24,18 +24,21 @@ using var terminate = OperatingSystem.IsWindows() ? null :
 try
 {
     var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
-    var result = await DeploymentMigrationRunner.RunAsync(configuration, cancellation.Token);
-    Console.WriteLine($"Schema migration complete: Identity={result.IdentityApplied}, Media={result.MediaApplied} applied migrations.");
+    var bootstrap = args[0] == "bootstrap";
+    var result = bootstrap
+        ? await DeploymentMigrationRunner.BootstrapAsync(configuration, cancellation.Token)
+        : await DeploymentMigrationRunner.RunAsync(configuration, cancellation.Token);
+    Console.WriteLine($"{(bootstrap ? "Schema and core seed" : "Schema migration")} complete: Identity={result.IdentityApplied}, Media={result.MediaApplied} applied migrations.");
     return 0;
 }
 catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
 {
-    Console.Error.WriteLine("Schema migration was cancelled. Do not start the application until a reviewed rerun succeeds.");
+    Console.Error.WriteLine("Deployment job was cancelled. Do not start the application until a reviewed rerun succeeds.");
     return 130;
 }
 catch (Exception error)
 {
     // Do not log raw provider exceptions or configuration values (may contain secrets/data).
-    Console.Error.WriteLine($"Schema migration failed ({error.GetType().Name}). Application promotion must remain blocked.");
+    Console.Error.WriteLine($"Deployment job failed ({error.GetType().Name}). Application promotion must remain blocked.");
     return 1;
 }
