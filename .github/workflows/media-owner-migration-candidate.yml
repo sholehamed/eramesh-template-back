@@ -43,6 +43,8 @@ jobs:
           set -euo pipefail
           dotnet tool install --tool-path "$RUNNER_TEMP/ef-tools" dotnet-ef --version 11.0.1
           ef="$RUNNER_TEMP/ef-tools/dotnet-ef"
+          dotnet restore "$PROJECT"
+          dotnet build "$PROJECT" --no-restore
           "$ef" migrations add MediaOwnerScope --project "$PROJECT" --startup-project "$PROJECT" --context AppDbContext --output-dir "$OUTPUT_DIR" --namespace "$MIGRATION_NAMESPACE"
           "$ef" migrations has-pending-model-changes --project "$PROJECT" --startup-project "$PROJECT" --context AppDbContext
           path="$(dirname "$PROJECT")/$OUTPUT_DIR"
