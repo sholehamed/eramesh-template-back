@@ -71,8 +71,8 @@ public sealed class AvatarMediaWriter(IMediaRepository repository, IMediaOwnerCo
 
         var id = Guid.CreateVersion7();
         var originalName = "avatar" + extension;
-        var media = Media.CreateOwned(id, originalName, mime, input.LongLength,
-            MediaType.Image, owner.UserId, tenant);
+        var media = Media.CreateProfileAvatar(id, originalName, mime, input.LongLength,
+            owner.UserId, tenant);
         media.AddBinary(MediaBinary.Create(Guid.NewGuid(), id, MediaVariantType.Original,
             originalName, mime, extension, input));
         media.AddBinary(MediaBinary.Create(Guid.NewGuid(), id, MediaVariantType.Optimized,

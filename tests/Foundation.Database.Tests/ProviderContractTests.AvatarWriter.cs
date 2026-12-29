@@ -79,6 +79,8 @@ public sealed partial class ProviderContractTests
                 db.ChangeTracker.Clear();
                 var stored = await db.Media.AsNoTracking().Include(x => x.Binaries).SingleAsync(x => x.Id == id);
                 Assert.True(stored.IsOwnedBy(actor, tenant));
+                Assert.Equal(MediaPurpose.ProfileAvatar, stored.Purpose);
+                Assert.Null(stored.AvatarReleasedAtUtc);
                 Assert.Equal(MediaProcessingStatus.Ready, stored.ProcessingStatus);
                 Assert.NotNull(stored.ProcessedAt);
                 Assert.Equal(3, stored.Binaries.Count);

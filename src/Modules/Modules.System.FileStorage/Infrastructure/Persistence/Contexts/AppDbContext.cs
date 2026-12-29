@@ -34,6 +34,20 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 $"({ownerKind} = 2 AND {ownerUser} IS NOT NULL AND {ownerUser} <> {empty} AND " +
                 $"{ownerTenant} IS NOT NULL AND {ownerTenant} <> {empty})"));
 
+            // No filename-based classification. A release marker can exist only on
+            // a dedicated tenant-owned, fully processed avatar, never general media.
+            string Q(string name) => Database.IsNpgsql() ? $"\"{name}\"" : $"[{name}]";
+            var purpose = Q("Purpose");
+            var released = Q("AvatarReleasedAtUtc");
+            var mediaType = Q("MediaType");
+            var status = Q("ProcessingStatus");
+            var created = Q("CreatedAt");
+            modelBuilder.Entity<Media>().ToTable("Media", table => table.HasCheckConstraint(
+                "CK_Media_AvatarPurpose",
+                $"({purpose} = 0 AND {released} IS NULL) OR " +
+                $"({purpose} = 1 AND {ownerKind} = 2 AND {mediaType} = 1 AND {status} = 2 AND " +
+                $"({released} IS NULL OR {released} >= {created}))"));
+
             if (Database.IsNpgsql())
             {
                 // SQL Server keeps its existing varbinary and rowversion model.
