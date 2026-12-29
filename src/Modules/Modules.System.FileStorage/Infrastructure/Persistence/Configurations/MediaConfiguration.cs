@@ -11,6 +11,9 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Configurations
         {
             builder.ToTable("Media");
 
+            builder.Property(x => x.OwnerKind).IsRequired();
+            builder.HasIndex(x => new { x.OwnerKind, x.OwnerTenantId, x.OwnerUserId });
+
             builder.Property(x => x.OriginalFileName).HasMaxLength(255).IsRequired();
             builder.Property(x => x.ContentType).HasMaxLength(150).IsRequired();
             builder.Property(x => x.FileSize).IsRequired();

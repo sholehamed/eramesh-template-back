@@ -1,0 +1,74 @@
+name: FileStorage ownership migration candidate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scaffold-media-owner:
+    if: github.head_ref == 'codex/f07-media-owner-schema'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: SqlServer
+            project: src/Modules/Modules.System.FileStorage/Modules.System.FileStorage.csproj
+            directory: Infrastructure/Persistence/Migrations
+            migration_namespace: Modules.MediaStorage.Infrastructure.Persistence.Migrations
+            connection: "Server=127.0.0.1,1433;Database=media_owner_candidate;User Id=sa;Password=CiOnly_EraMesh_Test_1!;Encrypt=True;TrustServerCertificate=True"
+          - provider: PostgreSql
+            project: src/Modules/Modules.System.FileStorage.Migrations.PostgreSql/Modules.System.FileStorage.Migrations.PostgreSql.csproj
+            directory: Migrations
+            migration_namespace: Modules.System.FileStorage.Migrations.PostgreSql.Migrations
+            connection: "Host=127.0.0.1;Port=5432;Database=media_owner_candidate;Username=provider_ci;Password=CiOnly_EraMesh_Postgres_1!"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Generate provider-specific candidate from model (no database connection)
+        shell: bash
+        env:
+          Database__Provider: ${{ matrix.provider }}
+          ConnectionStrings__Application: ${{ matrix.connection }}
+          PROJECT: ${{ matrix.project }}
+          OUTPUT_DIR: ${{ matrix.directory }}
+          MIGRATION_NAMESPACE: ${{ matrix.migration_namespace }}
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path "$RUNNER_TEMP/ef-tools" dotnet-ef --version 11.0.1
+          ef="$RUNNER_TEMP/ef-tools/dotnet-ef"
+          "$ef" migrations add MediaOwnerScope --project "$PROJECT" --startup-project "$PROJECT" --context AppDbContext --output-dir "$OUTPUT_DIR" --namespace "$MIGRATION_NAMESPACE"
+          "$ef" migrations has-pending-model-changes --project "$PROJECT" --startup-project "$PROJECT" --context AppDbContext
+          path="$(dirname "$PROJECT")/$OUTPUT_DIR"
+          mkdir -p "$RUNNER_TEMP/media-owner"
+          python3 - "$path" "$RUNNER_TEMP/media-owner" <<'PY'
+          import base64, pathlib, shutil, subprocess, sys
+          path, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          names = set(subprocess.check_output(["git", "diff", "--name-only", "--", str(path)], text=True).splitlines())
+          names.update(subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", str(path)], text=True).splitlines())
+          files = sorted(pathlib.Path(n) for n in names if n.endswith(".cs"))
+          if len(files) != 3 or sum(f.name.endswith("ModelSnapshot.cs") for f in files) != 1:
+              raise SystemExit(f"Unexpected candidate file set: {files}")
+          for f in files:
+              dest = out / f
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(f, dest)
+              # Source bytes only; small exact chunks also allow connector-based review.
+              encoded = base64.b64encode(f.read_bytes()).decode()
+              print(f"CANDIDATE_BEGIN {f}")
+              for offset in range(0, len(encoded), 1200):
+                  print("CANDIDATE_CHUNK " + encoded[offset:offset+1200])
+              print("CANDIDATE_END")
+          PY
+      - name: Upload generated source for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-owner-${{ matrix.provider }}
+          path: ${{ runner.temp }}/media-owner/
+          if-no-files-found: error

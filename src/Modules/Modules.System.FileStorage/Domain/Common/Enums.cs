@@ -1,5 +1,13 @@
 ﻿namespace Modules.System.FileStorage.Domain.Common
 {
+    // Unassigned is reserved for historical data whose ownership is unknown.
+    public enum MediaOwnerKind
+    {
+        Unassigned = 0,
+        SystemUser = 1,
+        TenantUser = 2
+    }
+
     public enum MediaType
     {
         Image = 1,

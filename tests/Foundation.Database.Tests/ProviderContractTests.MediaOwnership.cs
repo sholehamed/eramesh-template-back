@@ -1,0 +1,100 @@
+using System.Data.Common;
+using Dapper;
+using Infrastructure.Shared.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Modules.System.FileStorage.Domain.Common;
+using Modules.System.FileStorage.Domain.Entities;
+using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
+using Modules.System.FileStorage.Migrations.PostgreSql;
+using Xunit;
+
+namespace Foundation.Database.Tests;
+
+public sealed partial class ProviderContractTests
+{
+    [Fact]
+    public async Task FileStorage_owner_schema_preserves_old_bytes_and_denies_invalid_owner_shapes()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        database.ConfigureContext(options, "mediastorage", typeof(AppDbContext), typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+        await using var db = new AppDbContext(options.Options);
+
+        try
+        {
+            var initial = db.Database.GetMigrations().First();
+            await db.GetService<IMigrator>().MigrateAsync(initial);
+            var oldId = Guid.NewGuid();
+            var ownerId = Guid.NewGuid();
+            var tenantId = Guid.NewGuid();
+            var bytes = new byte[] { 0, 17, 200, 255 };
+            string Q(string name) => database.Provider == DatabaseProvider.PostgreSql
+                ? $"\"{name}\"" : $"[{name}]";
+            string Columns(params string[] names) => string.Join(", ", names.Select(Q));
+            using (var connection = database.CreateConnection())
+            {
+                await connection.ExecuteAsync(
+                    $"INSERT INTO {Q("Media")} ({Columns("Id", "OriginalFileName", "ContentType", "FileSize", "MediaType", "ProcessingStatus", "CreatedAt")}) " +
+                    "VALUES (@Id, 'legacy.bin', 'application/octet-stream', @FileSize, 3, 0, @CreatedAt)",
+                    new { Id = oldId, FileSize = bytes.LongLength, CreatedAt = DateTime.UtcNow });
+                await connection.ExecuteAsync(
+                    $"INSERT INTO {Q("MediaBinary")} ({Columns("Id", "MediaId", "VariantType", "FileName", "ContentType", "Extension", "Data", "FileSize", "CreatedAt")}) " +
+                    "VALUES (@Id, @MediaId, 1, 'legacy.bin', 'application/octet-stream', '.bin', @Data, @FileSize, @CreatedAt)",
+                    new { Id = Guid.NewGuid(), MediaId = oldId, Data = bytes, FileSize = bytes.LongLength, CreatedAt = DateTime.UtcNow });
+            }
+
+            // Supported upgrade from the original provider migration.
+            await db.Database.MigrateAsync();
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            var historical = await db.Media.AsNoTracking().SingleAsync(x => x.Id == oldId);
+            Assert.Equal(MediaOwnerKind.Unassigned, historical.OwnerKind);
+            Assert.Null(historical.OwnerUserId);
+            Assert.Null(historical.OwnerTenantId);
+            Assert.False(historical.IsOwnedBy(ownerId, null));
+            Assert.False(historical.IsOwnedBy(ownerId, tenantId));
+            Assert.Equal(bytes, await db.MediaBinaries.AsNoTracking().Where(x => x.MediaId == oldId)
+                .Select(x => x.Data).SingleAsync());
+
+            var system = Media.CreateOwned(Guid.NewGuid(), "sys.bin", "application/octet-stream", 1, MediaType.File, ownerId, null);
+            var tenant = Media.CreateOwned(Guid.NewGuid(), "tenant.bin", "application/octet-stream", 1, MediaType.File, ownerId, tenantId);
+            db.Media.AddRange(system, tenant);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            system = await db.Media.SingleAsync(x => x.Id == system.Id);
+            tenant = await db.Media.SingleAsync(x => x.Id == tenant.Id);
+            Assert.Equal(MediaOwnerKind.SystemUser, system.OwnerKind);
+            Assert.True(system.IsOwnedBy(ownerId, null));
+            Assert.False(system.IsOwnedBy(ownerId, tenantId));
+            Assert.Equal(MediaOwnerKind.TenantUser, tenant.OwnerKind);
+            Assert.True(tenant.IsOwnedBy(ownerId, tenantId));
+            Assert.False(tenant.IsOwnedBy(ownerId, Guid.NewGuid()));
+            Assert.False(tenant.IsOwnedBy(Guid.NewGuid(), tenantId));
+            Assert.False(tenant.IsOwnedBy(ownerId, null));
+            Assert.Throws<ArgumentException>(() => Media.CreateOwned(Guid.NewGuid(), "x.bin",
+                "application/octet-stream", 1, MediaType.File, Guid.Empty, null));
+            Assert.Throws<ArgumentException>(() => Media.CreateOwned(Guid.NewGuid(), "x.bin",
+                "application/octet-stream", 1, MediaType.File, ownerId, Guid.Empty));
+
+            using var invalidConnection = database.CreateConnection();
+            // The database rejects impossible shapes independently of domain code.
+            await Assert.ThrowsAnyAsync<DbException>(() => invalidConnection.ExecuteAsync(
+                $"UPDATE {Q("Media")} SET {Q("OwnerUserId")} = NULL WHERE {Q("Id")} = @Id", new { system.Id }));
+            await Assert.ThrowsAnyAsync<DbException>(() => invalidConnection.ExecuteAsync(
+                $"UPDATE {Q("Media")} SET {Q("OwnerTenantId")} = @Empty WHERE {Q("Id")} = @Id",
+                new { tenant.Id, Empty = Guid.Empty }));
+            await Assert.ThrowsAnyAsync<DbException>(() => invalidConnection.ExecuteAsync(
+                $"UPDATE {Q("Media")} SET {Q("OwnerKind")} = 99 WHERE {Q("Id")} = @Id", new { tenant.Id }));
+            await Assert.ThrowsAnyAsync<DbException>(() => invalidConnection.ExecuteAsync(
+                $"UPDATE {Q("Media")} SET {Q("OwnerUserId")} = @Owner WHERE {Q("Id")} = @Id",
+                new { Id = oldId, Owner = ownerId }));
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+}
