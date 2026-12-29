@@ -1,5 +1,4 @@
-﻿using Microsoft.AspNetCore.HttpOverrides;
-using Web.Shared.Util;
+﻿using Web.Shared.Util;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Server.Deployment;
@@ -22,6 +21,7 @@ namespace Server
         {
             // Validate route contract before registering services or initializing storage.
             _ = ApiRoutePrefix.Resolve(builder.Configuration);
+            builder.Services.AddSingleton(ReverseProxyConfiguration.Read(builder.Configuration));
             var product = ProductConfiguration.Read(builder.Configuration, builder.Environment.IsDevelopment());
             // Normalize an explicitly supplied legacy domain for all existing consumers.
             // Never enable a missing host policy from presentation-only dev defaults.
@@ -89,10 +89,7 @@ namespace Server
         }
         public static void RegisterApps(this WebApplication app, IConfiguration configuration)
         {
-            app.UseForwardedHeaders(new ForwardedHeadersOptions
-            {
-                ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-            });
+            app.UseForwardedHeaders(app.Services.GetRequiredService<ForwardedHeadersOptions>());
 
             // Runs around the existing HTTP pipeline: correlation only.
             // Does not change authentication, authorization or CSRF order.
