@@ -16,17 +16,16 @@ namespace Modules.System.FileStorage.Application.Features.UploadMedia
         public UploadMediaCommandValidator()
         {
             RuleFor(x => x.FileName)
-                .NotEmpty()
-                .MaximumLength(255);
+                .Must(MediaUploadPolicy.IsValidFileName)
+                .WithMessage("Invalid file name.");
 
             RuleFor(x => x.ContentType)
-                .NotEmpty()
-                .MaximumLength(150);
+                .Must(MediaUploadPolicy.IsValidContentType)
+                .WithMessage("Invalid content type.");
 
             RuleFor(x => x.Data)
-                .NotNull()
-                .Must(x => x.Length > 0)
-                .WithMessage("File data is empty.");
+                .Must(data => data is not null && MediaUploadPolicy.IsValidLength(data.LongLength))
+                .WithMessage("File must be between 1 byte and 16 MiB.");
         }
     }
     public class UploadMediaCommandHandler : ICommandHandler<UploadMediaCommand, Guid>
