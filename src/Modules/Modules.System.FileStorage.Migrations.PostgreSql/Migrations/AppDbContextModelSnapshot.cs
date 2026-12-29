@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229171445_MediaObjectCopyVerification";
+    public override string LastMigrationId => "20261229172944_MediaProviderRead";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -171,7 +171,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("MediaBinary", t =>
                     {
-                        t.HasCheckConstraint("CK_MediaBinary_RelationalStorage", "\"StorageProvider\" = 0 AND \"StorageLocator\" IS NULL");
+                        t.HasCheckConstraint("CK_MediaBinary_RelationalStorage", "(\"StorageProvider\" = 0 AND \"StorageLocator\" IS NULL) OR (\"StorageProvider\" = 1 AND \"StorageLocator\" IS NOT NULL AND \"StorageLocator\" <> '' AND \"ContentSha256\" IS NOT NULL AND \"ContentSha256\" <> '' AND \"FileSize\" > 0 AND \"FileSize\" <= 16777216 AND octet_length(\"Data\") = \"FileSize\")");
                     });
             });
 
