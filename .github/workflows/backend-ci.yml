@@ -23,6 +23,8 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet --info
+      - name: Read-only release probe regression
+        run: python3 -m unittest discover -s scripts/ops -p test_probe_release.py
       - name: Restore all solution projects
         run: dotnet restore EraMesh.slnx
       - name: Build all solution projects
