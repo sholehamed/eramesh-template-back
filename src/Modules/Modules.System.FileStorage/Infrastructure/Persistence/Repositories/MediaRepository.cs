@@ -107,6 +107,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
                     FROM "MediaBinary" b JOIN "Media" m ON b."MediaId" = m."Id"
                     WHERE b."MediaId" = @MediaId AND b."VariantType" = @VariantType
                       AND m."OwnerKind" = @OwnerKind AND m."OwnerUserId" = @OwnerUserId
+                      AND m."AvatarReleasedAtUtc" IS NULL
                       AND (m."OwnerTenantId" = @OwnerTenantId OR (m."OwnerTenantId" IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b."Id" LIMIT 1
                     """
@@ -115,6 +116,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Repositories
                     FROM MediaBinary b JOIN Media m ON b.MediaId = m.Id
                     WHERE b.MediaId = @MediaId AND b.VariantType = @VariantType
                       AND m.OwnerKind = @OwnerKind AND m.OwnerUserId = @OwnerUserId
+                      AND m.AvatarReleasedAtUtc IS NULL
                       AND (m.OwnerTenantId = @OwnerTenantId OR (m.OwnerTenantId IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b.Id
                     """;
