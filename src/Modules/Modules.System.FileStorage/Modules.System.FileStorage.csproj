@@ -25,6 +25,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Shinera.Identity.Tests" />
     <InternalsVisibleTo Include="Foundation.ObjectStorage.Tests" />
+    <InternalsVisibleTo Include="Foundation.Database.Tests" />
   </ItemGroup>
 
   <ItemGroup>

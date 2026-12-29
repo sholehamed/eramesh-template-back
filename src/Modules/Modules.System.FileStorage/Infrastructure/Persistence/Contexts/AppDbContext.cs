@@ -55,12 +55,23 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 "CK_MediaBinary_RelationalStorage",
                 $"{Q("StorageProvider")} = 0 AND {Q("StorageLocator")} IS NULL"));
 
+            // Write-ahead identity is durable even if the source disappears.
+            // No external publication is possible yet; verification remains reserved.
+            modelBuilder.Entity<MediaObjectWriteIntent>().ToTable("MediaObjectWriteIntent", table =>
+                table.HasCheckConstraint("CK_MediaObjectWriteIntent_Shape",
+                    $"{Q("Id")} <> {empty} AND {Q("MediaId")} <> {empty} AND {Q("OwnerUserId")} <> {empty} AND " +
+                    $"({Q("OwnerTenantId")} IS NULL OR {Q("OwnerTenantId")} <> {empty}) AND " +
+                    $"{Q("VariantType")} IN (1, 2, 3) AND {Q("ContentLength")} > 0 AND " +
+                    $"{Q("StorageLocator")} <> '' AND {Q("ContentSha256")} <> '' AND {Q("DestinationFingerprint")} <> '' AND " +
+                    $"{Q("VerifiedAtUtc")} IS NULL"));
+
             if (Database.IsNpgsql())
             {
                 // SQL Server keeps its existing varbinary and rowversion model.
                 modelBuilder.Entity<MediaBinary>().Property(x => x.Data).HasColumnType("bytea");
                 PostgreSqlRowVersion.Configure(modelBuilder.Entity<Media>());
                 PostgreSqlRowVersion.Configure(modelBuilder.Entity<MediaBinary>());
+                PostgreSqlRowVersion.Configure(modelBuilder.Entity<MediaObjectWriteIntent>());
             }
         }
     }

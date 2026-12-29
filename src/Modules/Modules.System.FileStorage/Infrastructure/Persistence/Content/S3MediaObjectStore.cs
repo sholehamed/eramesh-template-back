@@ -9,6 +9,7 @@ using System.Buffers;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Text;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Content;
 
@@ -39,6 +40,8 @@ internal sealed class S3MediaObjectStore : IDisposable
 {
     private readonly IAmazonS3 _client;
     private readonly string _bucket;
+    // Fingerprint detects endpoint/bucket/region changes across retries; no secrets.
+    internal string? DestinationFingerprint { get; private init; }
     private const int BufferSize = 64 * 1024;
 
     internal S3MediaObjectStore(IAmazonS3 client, string bucket)
@@ -76,7 +79,11 @@ internal sealed class S3MediaObjectStore : IDisposable
             ForcePathStyle = true,
             MaxErrorRetry = 0
         });
-        return new S3MediaObjectStore(client, bucket!);
+        return new S3MediaObjectStore(client, bucket!)
+        {
+            DestinationFingerprint = Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes($"{uri.AbsoluteUri}\n{bucket}\n{region}")))
+        };
     }
 
     private static bool ValidBucket(string? value) => value is not null &&
