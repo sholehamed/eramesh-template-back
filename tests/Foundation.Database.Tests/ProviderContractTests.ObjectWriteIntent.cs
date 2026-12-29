@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Dapper;
 using Infrastructure.Shared.Persistence;
@@ -63,13 +64,25 @@ public sealed partial class ProviderContractTests
             using (var connection = database.CreateConnection())
             {
                 Assert.Equal(0, await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {Q("MediaObjectWriteIntent")}"));
+                // Dapper's default SQL Server DateTime parameter uses legacy
+                // datetime precision. Match the historical datetime2 column
+                // exactly; PostgreSQL keeps its UTC timestamptz inference.
+                var parameters = new DynamicParameters(new
+                {
+                    Id = binary.Id, MediaId = media.Id, UserId = owner.UserId, TenantId = owner.TenantId,
+                    Variant = (int)MediaVariantType.Original, Locator = locator, Destination = fingerprint,
+                    Length = data.LongLength, Hash = binary.ContentSha256
+                });
+                if (database.Provider == DatabaseProvider.SqlServer)
+                    parameters.Add("Created", created, DbType.DateTime2, scale: 7);
+                else
+                    parameters.Add("Created", created);
+
                 await connection.ExecuteAsync(
                     $"INSERT INTO {Q("MediaObjectWriteIntent")} ({Q("Id")}, {Q("MediaId")}, {Q("OwnerUserId")}, {Q("OwnerTenantId")}, " +
                     $"{Q("VariantType")}, {Q("StorageLocator")}, {Q("DestinationFingerprint")}, {Q("ContentLength")}, {Q("ContentSha256")}, {Q("CreatedAtUtc")}) " +
                     "VALUES (@Id, @MediaId, @UserId, @TenantId, @Variant, @Locator, @Destination, @Length, @Hash, @Created)",
-                    new { Id = binary.Id, MediaId = media.Id, UserId = owner.UserId, TenantId = owner.TenantId,
-                        Variant = (int)MediaVariantType.Original, Locator = locator, Destination = fingerprint,
-                        Length = data.LongLength, Hash = binary.ContentSha256, Created = created });
+                    parameters);
             }
             await db.Database.MigrateAsync();
             var migrated = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync();
