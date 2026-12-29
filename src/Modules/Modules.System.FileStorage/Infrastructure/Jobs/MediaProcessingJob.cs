@@ -37,7 +37,7 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
                 return;
             }
 
-            var workspace = _tempFileWorkspace.CreateWorkspace(mediaId);
+            string? workspace = null;
 
             try
             {
@@ -72,6 +72,8 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
                 }
                 else if (media.MediaType == MediaType.Video)
                 {
+                    // Only video processing needs disk, and each attempt owns its own workspace.
+                    workspace = _tempFileWorkspace.CreateWorkspace(mediaId);
                     var originalExt = Path.GetExtension(originalBinary.FileName);
                     var originalPath = _tempFileWorkspace.GetFilePath(workspace, $"original{originalExt}");
 
@@ -116,7 +118,8 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
             }
             finally
             {
-                _tempFileWorkspace.Cleanup(workspace);
+                if (workspace is not null)
+                    _tempFileWorkspace.Cleanup(workspace);
             }
         }
     }
