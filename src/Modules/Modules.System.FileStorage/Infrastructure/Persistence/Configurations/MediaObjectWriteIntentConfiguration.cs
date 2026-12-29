@@ -17,6 +17,7 @@ internal sealed class MediaObjectWriteIntentConfiguration : EntityBaseConfigurat
         builder.Property(x => x.DestinationFingerprint).HasMaxLength(64).IsUnicode(false).IsRequired();
         builder.Property(x => x.ContentSha256).HasMaxLength(64).IsUnicode(false).IsRequired();
         builder.HasIndex(x => new { x.VerifiedAtUtc, x.CreatedAtUtc, x.Id });
+        builder.HasIndex(x => new { x.DestinationFingerprint, x.CreatedAtUtc, x.Id });
         // No FK/cascade: a deleted source still requires reconciliation.
     }
 }

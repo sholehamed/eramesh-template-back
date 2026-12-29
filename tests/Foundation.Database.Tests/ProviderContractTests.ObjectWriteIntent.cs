@@ -54,7 +54,29 @@ public sealed partial class ProviderContractTests
             Assert.Null(await journal.ReserveAsync(media.Id, binary.Id,
                 new MediaOwnerScope(owner.UserId, null), fingerprint));
             Assert.Null(await journal.ReserveAsync(media.Id, Guid.NewGuid(), owner, fingerprint));
-            Assert.Empty(await db.Set<MediaObjectWriteIntent>().ToListAsync());
+            // Seed the old schema using only its columns: the latest EF
+            // model now includes the terminal marker, which does not exist yet.
+            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
+            var created = DateTime.UtcNow;
+            created = created.AddTicks(-(created.Ticks % 10));
+            var locator = MediaObjectAddress.Create(owner, media.Id, binary.Id, MediaVariantType.Original).Key;
+            using (var connection = database.CreateConnection())
+            {
+                Assert.Equal(0, await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {Q("MediaObjectWriteIntent")}"));
+                await connection.ExecuteAsync(
+                    $"INSERT INTO {Q("MediaObjectWriteIntent")} ({Q("Id")}, {Q("MediaId")}, {Q("OwnerUserId")}, {Q("OwnerTenantId")}, " +
+                    $"{Q("VariantType")}, {Q("StorageLocator")}, {Q("DestinationFingerprint")}, {Q("ContentLength")}, {Q("ContentSha256")}, {Q("CreatedAtUtc")}) " +
+                    "VALUES (@Id, @MediaId, @UserId, @TenantId, @Variant, @Locator, @Destination, @Length, @Hash, @Created)",
+                    new { Id = binary.Id, MediaId = media.Id, UserId = owner.UserId, TenantId = owner.TenantId,
+                        Variant = (int)MediaVariantType.Original, Locator = locator, Destination = fingerprint,
+                        Length = data.LongLength, Hash = binary.ContentSha256, Created = created });
+            }
+            await db.Database.MigrateAsync();
+            var migrated = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync();
+            Assert.Equal(created, migrated.CreatedAtUtc);
+            Assert.Equal(locator, migrated.StorageLocator);
+            Assert.Null(migrated.OrphanedAtUtc);
+            Assert.Null(migrated.VerifiedAtUtc);
             await using (var transaction = await db.Database.BeginTransactionAsync())
             {
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -88,8 +110,7 @@ public sealed partial class ProviderContractTests
             Assert.Null(relational.StorageLocator);
             Assert.Equal(data, relational.Data);
 
-            // Upgrade must preserve the pending reservation and original bytes.
-            await db.Database.MigrateAsync();
+            // Upgraded pending reservation and original bytes remain unchanged.
             var upgraded = await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync();
             Assert.Equal(intent.CreatedAtUtc, upgraded.CreatedAtUtc);
             Assert.Equal(intent.StorageLocator, upgraded.StorageLocator);
@@ -103,7 +124,6 @@ public sealed partial class ProviderContractTests
             Assert.Null((await db.Set<MediaObjectWriteIntent>().AsNoTracking().SingleAsync()).VerifiedAtUtc);
 
             // Even direct SQL cannot record verification before reservation time.
-            string Q(string value) => database.Provider == DatabaseProvider.PostgreSql ? $"\"{value}\"" : $"[{value}]";
             using (var connection = database.CreateConnection())
                 await Assert.ThrowsAnyAsync<DbException>(() => connection.ExecuteAsync(
                     $"UPDATE {Q("MediaObjectWriteIntent")} SET {Q("VerifiedAtUtc")} = @Now WHERE {Q("Id")} = @Id",

@@ -160,6 +160,34 @@ internal sealed class S3MediaObjectStore : IDisposable
         await VerifyAndCopyAsync(response.ResponseStream, destination, expectedLength, hash, cancellationToken);
     }
 
+    // Only the terminal orphan executor calls this; no caller-supplied key.
+    // Success requires an explicit NoSuchKey, not merely a DELETE response.
+    // Versioned buckets may retain historical versions; this only proves the
+    // current key absent and does not claim physical quota reclamation.
+    internal async Task DeleteAndConfirmAbsentAsync(MediaObjectAddress address, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var deleted = await _client.DeleteObjectAsync(new DeleteObjectRequest
+        {
+            BucketName = _bucket, Key = address.Key
+        }, ct);
+        if (deleted.HttpStatusCode is not (HttpStatusCode.NoContent or HttpStatusCode.OK))
+            throw new IOException("Object deletion was not confirmed.");
+
+        try
+        {
+            using var response = await _client.GetObjectAsync(new GetObjectRequest
+            {
+                BucketName = _bucket, Key = address.Key
+            }, ct);
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound && ex.ErrorCode == "NoSuchKey")
+        {
+            return;
+        }
+        throw new IOException("Object key absence was not confirmed.");
+    }
+
     private static byte[] ParseHash(long length, string sha256)
     {
         if (length <= 0 || sha256 is null || sha256.Length != 64 || !sha256.All(Uri.IsHexDigit))

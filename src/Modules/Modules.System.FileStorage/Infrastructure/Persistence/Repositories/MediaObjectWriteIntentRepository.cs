@@ -39,6 +39,8 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
             .SingleOrDefaultAsync(x => x.Id == binaryId, ct);
         if (existing is not null)
         {
+            if (existing.OrphanedAtUtc is not null)
+                throw new InvalidOperationException("Object reservation is terminal.");
             if (existing.MediaId != mediaId || existing.OwnerUserId != owner.UserId ||
                 existing.OwnerTenantId != owner.TenantId || existing.VariantType != source.VariantType ||
                 !address.Matches(existing.StorageLocator) ||
@@ -73,7 +75,7 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
 
         var query = db.Set<MediaObjectWriteIntent>().AsNoTracking().Where(x => x.Id == intent.Id);
         var persisted = await query.SingleOrDefaultAsync(ct);
-        if (!SameIdentity(persisted, intent))
+        if (!SameIdentity(persisted, intent) || persisted!.OrphanedAtUtc is not null)
             throw new InvalidOperationException("Object verification conflicts with persisted intent.");
         if (persisted!.VerifiedAtUtc is not null)
             return; // Caller has reverified current bytes, preserve the first verification time.
@@ -85,7 +87,7 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
 
         // Conditional transition on the entire immutable identity, not just ID.
         // Concurrent verifiers may race; exactly one sets the first timestamp.
-        var changed = await query.Where(x => x.VerifiedAtUtc == null &&
+        var changed = await query.Where(x => x.VerifiedAtUtc == null && x.OrphanedAtUtc == null &&
             x.MediaId == intent.MediaId && x.OwnerUserId == intent.OwnerUserId &&
             x.OwnerTenantId == intent.OwnerTenantId && x.VariantType == intent.VariantType &&
             x.StorageLocator == intent.StorageLocator && x.DestinationFingerprint == intent.DestinationFingerprint &&
@@ -96,7 +98,7 @@ internal sealed class MediaObjectWriteIntentRepository(AppDbContext db)
             return;
 
         persisted = await query.SingleOrDefaultAsync(ct);
-        if (!SameIdentity(persisted, intent) || persisted!.VerifiedAtUtc is null)
+        if (!SameIdentity(persisted, intent) || persisted!.VerifiedAtUtc is null || persisted.OrphanedAtUtc is not null)
             throw new InvalidOperationException("Object verification was not durably recorded.");
     }
 

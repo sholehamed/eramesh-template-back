@@ -35,4 +35,6 @@ internal sealed class MediaObjectWriteIntent : Entity
     public DateTime CreatedAtUtc { get; private set; }
     // First complete verified readback, not a publish flag or freshness guarantee.
     public DateTime? VerifiedAtUtc { get; private set; }
+    // Terminal no-source observation; retain indefinitely for late-write reconciliation.
+    public DateTime? OrphanedAtUtc { get; private set; }
 }
