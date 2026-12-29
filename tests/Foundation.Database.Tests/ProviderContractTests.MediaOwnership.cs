@@ -125,6 +125,35 @@ public sealed partial class ProviderContractTests
             Assert.Null(await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Thumbnail, tenantOwner));
             Assert.Empty(db.ChangeTracker.Entries());
 
+            // The adapter's stream owns its connection independently of the scoped metadata context.
+            MediaDownloadResult? detached;
+            await using (var readContext = new AppDbContext(options.Options))
+            {
+                var scopedRepository = new MediaRepository(readContext);
+                detached = await scopedRepository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original, tenantOwner);
+                Assert.NotNull(detached);
+                Assert.Empty(readContext.ChangeTracker.Entries());
+            }
+            await using (var result = detached!)
+            {
+                using var buffer = new MemoryStream();
+                await result.Content.CopyToAsync(buffer);
+                Assert.Equal(bytes, buffer.ToArray());
+            }
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original, tenantOwner, cancelled.Token));
+            }
+            await using (var recovered = await repository.OpenDownloadStreamAsync(tenant.Id, MediaVariantType.Original, tenantOwner))
+            {
+                Assert.NotNull(recovered);
+                using var buffer = new MemoryStream();
+                await recovered!.Content.CopyToAsync(buffer);
+                Assert.Equal(bytes, buffer.ToArray());
+            }
+
             // The Identity bridge is thumbnail-only, target-owner only, raster-only.
             var thumbnail = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTrsAAAAASUVORK5CYII=");
             await repository.AddBinaryAsync(MediaBinary.Create(Guid.NewGuid(), tenant.Id,
