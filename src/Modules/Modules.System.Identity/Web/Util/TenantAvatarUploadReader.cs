@@ -36,13 +36,17 @@ public static class TenantAvatarUploadReader
         // Extra sentinel byte detects oversized/chunked or inconsistent bodies
         // even in hosts where the request size feature is absent/read-only.
         var data = new byte[(int)(declared ?? maxBytes) + 1];
-        int length;
+        var length = 0;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(BodyTimeout);
         try
         {
-            length = await request.Body.ReadAtLeastAsync(data.AsMemory(), data.Length,
-                throwIfEndOfStream: false, cancellationToken: budget.Token);
+            while (length < data.Length)
+            {
+                var read = await request.Body.ReadAsync(data.AsMemory(length), budget.Token);
+                if (read == 0) break;
+                length += read;
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
         {
