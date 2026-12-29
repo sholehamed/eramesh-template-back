@@ -154,8 +154,8 @@ jobs:
         run: docker build --file src/Web/Dockerfile --tag eramesh-template-back:ci .
       - name: Migrator Docker build (no publish)
         run: docker build --file src/Migrator/Dockerfile --tag eramesh-template-migrator:ci .
-      - name: Smoke test actual Migrator image on both providers (no publish)
-        run: bash scripts/ci/smoke-migrator-image.sh eramesh-template-migrator:ci
+      - name: Smoke test actual Migrator and Web images on both providers (no publish)
+        run: bash scripts/ci/smoke-migrator-image.sh eramesh-template-migrator:ci eramesh-template-back:ci
 
   back-dependency-report:
     runs-on: ubuntu-latest
