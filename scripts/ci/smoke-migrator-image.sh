@@ -219,6 +219,23 @@ EOF
   web_get /api/public/product >"$tmp/product.json"
   web_get /.well-known/openid-configuration >"$tmp/discovery.json"
   web_get /.well-known/jwks >"$tmp/jwks-before.json"
+  # Render a fresh random challenge in the actual Production runtime image.
+  # Do not log the token, read the text or enable deterministic CAPTCHA.
+  web_get /api/system/Auth/captcha/new >"$tmp/captcha.json"
+  captcha_path=$(python3 - "$tmp/captcha.json" <<'PY'
+import json
+import pathlib
+import sys
+challenge = json.loads(pathlib.Path(sys.argv[1]).read_text())
+path = challenge["imageUrl"]
+assert challenge["token"] and path.startswith("/System/Auth/captcha/image?token=")
+print("/api" + path)
+PY
+)
+  web_get "$captcha_path" >"$tmp/captcha.png"
+  python3 scripts/ci/assert-captcha-ink.py "$tmp/captcha.png"
+  unset captcha_path
+  rm -f "$tmp/captcha.json" "$tmp/captcha.png"
   python3 - "$tmp" <<'PY'
 import json
 import pathlib

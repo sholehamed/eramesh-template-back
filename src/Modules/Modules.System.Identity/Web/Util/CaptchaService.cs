@@ -97,7 +97,14 @@ namespace Modules.System.Identity.Web.Util
 
         private static void DrawText(SKCanvas canvas, string code)
         {
-            using var typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold);
+            // The Linux runtime image ships this exact font. Loading the file
+            // bypasses OS family lookup, which may return an empty typeface
+            // with SkiaSharp.NativeAssets.Linux.NoDependencies.
+            const string linuxFont = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+            using var typeface = (OperatingSystem.IsLinux() && File.Exists(linuxFont)
+                ? SKTypeface.FromFile(linuxFont)
+                : SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold))
+                ?? throw new InvalidOperationException("Captcha font is unavailable.");
             using var font = new SKFont(typeface, 32)
             {
                 Edging = SKFontEdging.Antialias
