@@ -82,6 +82,23 @@ public sealed class BffRelationalRegistrationTests
         Assert.DoesNotContain("fixture-secret", error.ToString());
     }
 
+    [Theory]
+    [InlineData("Identity:Bff:Enabled")]
+    [InlineData("Identity:Bff:SqlServer:Enabled")]
+    [InlineData("Identity:Bff:PostgreSql:Enabled")]
+    public void Malformed_explicit_flag_fails_closed_without_echoing_its_value(string key)
+    {
+        var config = Config("PostgreSql", false, true,
+            "Host=sample;Database=sessions;Username=fixture;Password=fixture");
+        config[key] = "invalid-fixture-value";
+        var services = new ServiceCollection();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            services.AddConfiguredBffAtomicTicketStore(config));
+        Assert.Contains(key, error.Message);
+        Assert.DoesNotContain("invalid-fixture-value", error.ToString());
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IBffAtomicTicketStore));
+    }
+
     [Fact]
     public void Disabled_bff_leaves_store_unregistered_even_when_provider_flags_remain()
     {

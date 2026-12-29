@@ -12,11 +12,11 @@ public static class BffStorageSchema
     public static (DatabaseProvider Provider, string ConnectionString)? ReadConfiguration(
         IConfiguration configuration, bool requireRelational = false)
     {
-        if (!configuration.GetValue<bool>("Identity:Bff:Enabled"))
+        if (!ReadFlag(configuration, "Identity:Bff:Enabled"))
             return null;
 
-        var sqlServer = configuration.GetValue<bool>("Identity:Bff:SqlServer:Enabled");
-        var postgres = configuration.GetValue<bool>("Identity:Bff:PostgreSql:Enabled");
+        var sqlServer = ReadFlag(configuration, "Identity:Bff:SqlServer:Enabled");
+        var postgres = ReadFlag(configuration, "Identity:Bff:PostgreSql:Enabled");
         if (sqlServer && postgres)
             throw new InvalidOperationException("Enable only one BFF relational session provider.");
         if (!sqlServer && !postgres)
@@ -53,6 +53,18 @@ public static class BffStorageSchema
         {
             throw new InvalidOperationException("ConnectionStrings:BffSessions is not a valid connection string for the selected provider.");
         }
+    }
+
+    // Configuration.Abstractions is sufficient here. Preserve the binder's
+    // false default for missing keys, but reject malformed explicit values.
+    private static bool ReadFlag(IConfiguration configuration, string key)
+    {
+        var value = configuration[key];
+        if (value is null)
+            return false;
+        if (bool.TryParse(value, out var enabled))
+            return enabled;
+        throw new InvalidOperationException($"Configuration setting {key} must be true or false.");
     }
 
     /// <summary>Apply the existing reviewed DDL in a transaction on the caller's locked session.</summary>
