@@ -6,6 +6,7 @@ namespace Modules.System.Identity.Web.Util;
 /// <summary>Bounded raw raster body; no multipart, base64 JSON, filenames or client media IDs.</summary>
 public static class TenantAvatarUploadReader
 {
+    public const int MaxRawBodyBytes = 2 * 1024 * 1024;
     public static readonly TimeSpan BodyTimeout = TimeSpan.FromSeconds(15);
 
     public sealed record Upload(int StatusCode, byte[]? Bytes = null, string? ContentType = null,
@@ -67,7 +68,7 @@ public static class TenantAvatarUploadReader
 
     // Strong single If-Match, carrying the existing canonical eight-byte
     // opaque version. Not an authorization token; the writer rechecks it.
-    private static string? ReadVersion(HttpRequest request)
+    internal static string? ReadVersion(HttpRequest request)
     {
         var header = request.Headers["If-Match"];
         if (header.Count != 1 || header[0] is not { Length: 14 } value ||
