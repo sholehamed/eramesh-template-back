@@ -1,11 +1,15 @@
 using Application.Shared.Exceptions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.Identity.Application.Abstractions;
 
 namespace Server.Media;
 
 /// <summary>Only the live request owner may prepare their own profile image.</summary>
-public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMediaOwnerContext owners)
+public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMediaOwnerContext owners,
+    IAvatarMediaReleaseWriter releases, IdentityDbContext identity, ILogger<IdentityUserAvatarMediaWriter> logger)
     : IUserAvatarMediaWriter
 {
     public async Task<Guid> PrepareAsync(Guid userId, Guid tenantId, byte[] input, string? contentType,
@@ -24,6 +28,37 @@ public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMed
         catch (AvatarImageRejectedException)
         {
             throw new UserAvatarMediaRejectedException();
+        }
+    }
+    public async Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId,
+        CancellationToken cancellationToken)
+    {
+        var owner = new MediaOwnerScope(userId, tenantId);
+        if (mediaId == Guid.Empty || userId == Guid.Empty || tenantId == Guid.Empty ||
+            owners.GetWriteOwner() != owner || identity.Database.CurrentTransaction is not null ||
+            cancellationToken.IsCancellationRequested)
+            return false;
+        try
+        {
+            // Users have no tenant query filter. Check ALL persisted bindings,
+            // including inactive, historical and foreign users; do not project identities.
+            // Terminal IDs are single-use; no request accepts a media ID for rebinding.
+            if (await identity.Users.AsNoTracking().AnyAsync(u => u.ImageId == mediaId, cancellationToken) ||
+                owners.GetWriteOwner() != owner)
+                return false;
+            return await releases.MarkReleasedAsync(mediaId, owner, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception exception)
+        {
+            // Retention is non-critical after a known commit/failure. Preserve
+            // the outcome and leave unreleased data for later reconciliation.
+            // Do not log media IDs, user IDs, SQL parameters or exception text.
+            logger.LogWarning("Avatar terminal release deferred ({FailureType}).", exception.GetType().Name);
+            return false;
         }
     }
 }

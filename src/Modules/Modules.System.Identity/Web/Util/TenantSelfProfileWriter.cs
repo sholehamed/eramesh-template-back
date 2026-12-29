@@ -185,35 +185,63 @@ public static class TenantSelfProfileWriter
         if (before.Profile.Version != expectedVersion)
             throw new TenantMemberProfileConflictException();
 
-        // Separate FileStorage persistence. If the second phase fails, the new
-        // media stays private and unbound for future safe reconciliation.
+        // Separate FileStorage persistence, outside the Identity retry strategy.
         var mediaId = await media.PrepareAsync(actor, tenant, input, contentType, ct);
         if (mediaId == Guid.Empty || mediaId == before.MediaId)
             throw new InvalidOperationException("Avatar preparation did not return a new media record.");
         if (!SameAvatarScope(current, actor, tenant, true)) return null;
         ct.ThrowIfCancellationRequested();
 
+        // This flag is deliberately outside the retry delegate. Once any
+        // attempt enters CommitAsync, a later conflict or error cannot prove
+        // the prepared ID was never bound (e.g. unknown commit outcome).
+        var commitAttempted = false;
+        AvatarBinding? result;
         var strategy = db.Database.CreateExecutionStrategy();
-        return await strategy.ExecuteAsync(async () =>
+        try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            if (!SameAvatarScope(current, actor, tenant, true)) return (AvatarBinding?)null;
-            var eligible = Eligible(current, db);
-            var user = await eligible.SingleOrDefaultAsync(ct);
-            if (user is null) return null;
-            await db.Entry(user).ReloadAsync(ct);
-            if (db.Entry(user).State == EntityState.Detached || !await eligible.AnyAsync(ct) ||
-                !SameAvatarScope(current, actor, tenant, true))
-                return null;
-            if (user.RowVersion is null || !user.RowVersion.SequenceEqual(version))
-                throw new TenantMemberProfileConflictException();
+            result = await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                if (!SameAvatarScope(current, actor, tenant, true)) return (AvatarBinding?)null;
+                var eligible = Eligible(current, db);
+                var user = await eligible.SingleOrDefaultAsync(ct);
+                if (user is null) return null;
+                await db.Entry(user).ReloadAsync(ct);
+                if (db.Entry(user).State == EntityState.Detached || !await eligible.AnyAsync(ct) ||
+                    !SameAvatarScope(current, actor, tenant, true))
+                    return null;
+                if (user.RowVersion is null || !user.RowVersion.SequenceEqual(version))
+                    throw new TenantMemberProfileConflictException();
 
-            user.ImageId = mediaId;
-            await db.SaveChangesAsync(ct);
-            await TenantMemberLifecycleSql.AuditAsync(db, tenant, actor, actor, "update", ct);
-            if (!SameAvatarScope(current, actor, tenant, true)) return null;
-            await tx.CommitAsync(ct);
-            return new AvatarBinding(View(user, true), mediaId);
-        });
+                user.ImageId = mediaId;
+                await db.SaveChangesAsync(ct);
+                await TenantMemberLifecycleSql.AuditAsync(db, tenant, actor, actor, "update", ct);
+                if (!SameAvatarScope(current, actor, tenant, true)) return null;
+                commitAttempted = true;
+                await tx.CommitAsync(ct);
+                return new AvatarBinding(View(user, true), mediaId);
+            });
+        }
+        catch (TenantMemberProfileConflictException) when (!commitAttempted)
+        {
+            // The Identity transaction has unwound; there was no commit attempt.
+            // Retire only the newly prepared, never-bound ID.
+            if (SameAvatarScope(current, actor, tenant, true))
+                await media.TryReleaseTerminalAsync(actor, tenant, mediaId, ct);
+            throw;
+        }
+
+        if (SameAvatarScope(current, actor, tenant, true))
+        {
+            if (result is not null && before.MediaId is Guid previous)
+                // Successful commit: the superseded dedicated ID is terminal.
+                await media.TryReleaseTerminalAsync(actor, tenant, previous, ct);
+            else if (result is null && !commitAttempted)
+                // Definitive denial before commit. No deletion, only a marker.
+                await media.TryReleaseTerminalAsync(actor, tenant, mediaId, ct);
+        }
+        // Unexpected exceptions, cancellation or any uncertain commit retain both.
+        return result;
     }
 }
