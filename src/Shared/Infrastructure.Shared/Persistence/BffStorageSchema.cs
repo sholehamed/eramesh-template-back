@@ -67,6 +67,19 @@ public static class BffStorageSchema
         throw new InvalidOperationException($"Configuration setting {key} must be true or false.");
     }
 
+    /// <summary>Preflight the selected session schema before the Web host starts workers or traffic.</summary>
+    public static async Task VerifyConfiguredAsync(IConfiguration configuration, CancellationToken ct = default)
+    {
+        if (ReadConfiguration(configuration, requireRelational: true) is not { } settings)
+            return;
+
+        await using DbConnection connection = settings.Provider == DatabaseProvider.PostgreSql
+            ? new NpgsqlConnection(settings.ConnectionString)
+            : new SqlConnection(settings.ConnectionString);
+        await connection.OpenAsync(ct);
+        await VerifyAsync(connection, settings.Provider, ct);
+    }
+
     /// <summary>Apply the existing reviewed DDL in a transaction on the caller's locked session.</summary>
     public static async Task ApplyAsync(DbConnection connection, DatabaseProvider provider, CancellationToken ct)
     {

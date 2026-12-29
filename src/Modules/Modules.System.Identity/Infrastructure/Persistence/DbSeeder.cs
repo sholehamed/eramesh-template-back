@@ -1,4 +1,7 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Infrastructure.Shared.Persistence;
+using Modules.System.Identity.Domain.Entities;
+using OpenIddict.Abstractions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -33,6 +36,34 @@ public static class DbSeeder
         }
     }
 
+    /// <summary>Read-only runtime gate. Do not repair, reactivate or regrant existing records.</summary>
+    public static async Task VerifyDeploymentReadyAsync(IServiceProvider services, CancellationToken ct = default)
+    {
+        using var scope = services.CreateScope();
+        var scoped = scope.ServiceProvider;
+        var db = scoped.GetRequiredService<IdentityDbContext>();
+        await MigrationLedger.VerifyCurrentAsync(db, ct);
+
+        if (!await db.Tenants.IgnoreQueryFilters().AnyAsync(
+                x => x.Id == DefaultSeedData.MasterTenantId && x.IsActive, ct) ||
+            !await db.Users.AnyAsync(x => x.UserType == UserType.System && x.TenantId == null, ct))
+            throw new InvalidOperationException("Required System bootstrap data is missing. Run the approved deployment bootstrap first.");
+
+        var manager = scoped.GetRequiredService<IOpenIddictApplicationManager>();
+        // Preserve the native client contract, including revocation, without
+        // making startup an implicit OAuth-client migration.
+        var native = await manager.FindByClientIdAsync("postman", ct);
+        if (native is null)
+            throw new InvalidOperationException("The native Identity client is missing. Run the deployment bootstrap first.");
+        var descriptor = new OpenIddictApplicationDescriptor();
+        await manager.PopulateAsync(descriptor, native, ct);
+        if (!descriptor.Permissions.Contains(OpenIddictConstants.Permissions.Endpoints.Revocation))
+            throw new InvalidOperationException("The native Identity client requires a reviewed deployment bootstrap.");
+
+        await OpenIddictBffClientSeeder.VerifyAsync(manager,
+            scoped.GetRequiredService<IConfiguration>(), scoped.GetRequiredService<IHostEnvironment>(), ct);
+    }
+
     /// <summary>Core seed only, under the infrastructure-owned scope, on a migrated deployed database.</summary>
     public static async Task SeedForDeploymentAsync(IServiceProvider scopedServices, CancellationToken ct = default)
     {
@@ -42,8 +73,7 @@ public static class DbSeeder
 
         var db = scopedServices.GetRequiredService<IdentityDbContext>();
         var configuration = scopedServices.GetRequiredService<IConfiguration>();
-        if ((await db.Database.GetPendingMigrationsAsync(ct)).Any())
-            throw new InvalidOperationException("Deployment bootstrap requires the current Identity schema.");
+        await MigrationLedger.VerifyCurrentAsync(db, ct);
 
         // Do not report a brand-new installation ready without its initial
         // operator. Existing identities (even disabled) are never re-granted.

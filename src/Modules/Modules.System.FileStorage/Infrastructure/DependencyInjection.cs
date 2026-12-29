@@ -15,7 +15,7 @@ namespace Modules.System.FileStorage.Infrastructure
     internal static class DependencyInjection
     {
         public static IServiceCollection AddMediaStorageInfra(this IServiceCollection services, IConfiguration configuration,
-            string? postgreSqlMigrationsAssembly = null)
+            string? postgreSqlMigrationsAssembly, bool prepareSchema)
         {
             var database = DatabaseConfiguration.Read(configuration);
             services.AddBaseInfrastructureServices<AppDbContext>(configuration, "mediastorage",
@@ -26,11 +26,31 @@ namespace Modules.System.FileStorage.Infrastructure
             services.AddSingleton<ITempFileWorkspace, TempFileWorkspace>();
             services.AddScoped<IMediaProcessingJob, MediaProcessingJob>();
             services.AddHangfire(config =>
-                config.UseStorage(MediaJobStorage.Create(database, prepareSchema: true)));
+                config.UseStorage(MediaJobStorage.Create(database, prepareSchema)));
 
             services.AddHangfireServer();
             return services;
 
+        }
+
+        public static async Task VerifyDeployedStorageAsync(this IServiceProvider serviceProvider)
+        {
+            using var scope = serviceProvider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var database = DatabaseConfiguration.Read(scope.ServiceProvider.GetRequiredService<IConfiguration>());
+            await MigrationLedger.VerifyCurrentAsync(db);
+            await db.Database.OpenConnectionAsync();
+            try
+            {
+                await MediaJobStorage.VerifySchemaAsync(db.Database.GetDbConnection(), database.Provider, default);
+            }
+            finally
+            {
+                await db.Database.CloseConnectionAsync();
+            }
+            // The Web host configured prepareSchema=false; prove actual access
+            // before starting the background worker or HTTP listener.
+            _ = serviceProvider.GetRequiredService<JobStorage>().GetMonitoringApi().GetStatistics();
         }
 
         public static IServiceProvider InitilizeDb(this IServiceProvider serviceProvider)

@@ -11,11 +11,27 @@ namespace Modules.System.Identity.Infrastructure.Persistence;
 /// </summary>
 public static class OpenIddictBffClientSeeder
 {
-    public static async Task SeedAsync(
+    public static Task SeedAsync(
         IOpenIddictApplicationManager applicationManager,
         IConfiguration configuration,
         IHostEnvironment environment,
         CancellationToken cancellationToken = default)
+        => SeedOrValidateAsync(applicationManager, configuration, environment, create: true, cancellationToken);
+
+    /// <summary>Serving host check: never creates or updates an OAuth client.</summary>
+    public static Task VerifyAsync(
+        IOpenIddictApplicationManager applicationManager,
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        CancellationToken cancellationToken = default)
+        => SeedOrValidateAsync(applicationManager, configuration, environment, create: false, cancellationToken);
+
+    private static async Task SeedOrValidateAsync(
+        IOpenIddictApplicationManager applicationManager,
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        bool create,
+        CancellationToken cancellationToken)
     {
         if (!configuration.GetValue<bool>("Identity:Bff:Enabled"))
             return;
@@ -69,6 +85,8 @@ public static class OpenIddictBffClientSeeder
         var existing = await applicationManager.FindByClientIdAsync(clientId, cancellationToken);
         if (existing is null)
         {
+            if (!create)
+                throw new InvalidOperationException("The configured BFF client is missing. Run the deployment bootstrap first.");
             await applicationManager.CreateAsync(descriptor, cancellationToken);
             return;
         }

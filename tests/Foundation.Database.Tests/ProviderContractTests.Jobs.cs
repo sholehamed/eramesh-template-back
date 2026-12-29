@@ -38,7 +38,7 @@ public sealed partial class ProviderContractTests
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddScoped<global::Application.Shared.Abstractions.ICurrentUser>(_ =>
             new SecurityFixtureUser(Guid.Empty, Guid.Empty));
-        services.AddMediaStorage(config, typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+        services.AddMediaStorage(config, typeof(MediaPostgreSqlContextFactory).Assembly.FullName, prepareSchema: true);
         await using var container = services.BuildServiceProvider();
         await using var scope = container.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
