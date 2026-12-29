@@ -52,6 +52,8 @@ namespace Server
             builder.Services.AddScoped<IUserAvatarMediaReader, IdentityUserAvatarMediaReader>();
             builder.Services.AddScoped<IUserAvatarMediaWriter, IdentityUserAvatarMediaWriter>();
             builder.Services.AddScoped<AvatarRetentionCleanup>();
+            builder.Services.AddScoped<AvatarRetentionCheckpoint>();
+            builder.Services.AddScoped<AvatarRetentionJob>();
             builder.Services.AddConfiguredBffAtomicTicketStore(builder.Configuration);
             builder.Services.AddBffAuthentication(builder.Configuration, builder.Environment);
             if (builder.Configuration.GetValue<bool>("Identity:Bff:Enabled"))
@@ -122,6 +124,8 @@ namespace Server
             app.UseIdentityModule(configuration);
             if (!app.Environment.IsDevelopment())
                 BffStorageSchema.VerifyConfiguredAsync(configuration).GetAwaiter().GetResult();
+            // Registration is an explicit opt-in after storage/startup checks.
+            AvatarRetentionJob.RegisterIfEnabled(app.Services, configuration);
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
             // Operational probes are deliberately outside the product API/permission
