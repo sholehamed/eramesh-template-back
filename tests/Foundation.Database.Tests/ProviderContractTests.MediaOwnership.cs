@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Security.Cryptography;
 using Dapper;
 using Infrastructure.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -58,8 +59,11 @@ public sealed partial class ProviderContractTests
             Assert.Null(historical.OwnerTenantId);
             Assert.False(historical.IsOwnedBy(ownerId, null));
             Assert.False(historical.IsOwnedBy(ownerId, tenantId));
-            Assert.Equal(bytes, await db.MediaBinaries.AsNoTracking().Where(x => x.MediaId == oldId)
-                .Select(x => x.Data).SingleAsync());
+            var historicalBinary = await db.MediaBinaries.AsNoTracking().SingleAsync(x => x.MediaId == oldId);
+            Assert.Equal(bytes, historicalBinary.Data);
+            Assert.Equal(MediaStorageProvider.Relational, historicalBinary.StorageProvider);
+            Assert.Null(historicalBinary.StorageLocator);
+            Assert.Null(historicalBinary.ContentSha256);
 
             var system = Media.CreateOwned(Guid.NewGuid(), "sys.bin", "application/octet-stream", bytes.LongLength, MediaType.File, ownerId, null);
             var tenant = Media.CreateOwned(Guid.NewGuid(), "tenant.bin", "application/octet-stream", bytes.LongLength, MediaType.File, ownerId, tenantId);
@@ -101,6 +105,24 @@ public sealed partial class ProviderContractTests
             Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(Guid.Empty, tenantId)));
             Assert.False(await repository.IsOwnedByAsync(tenant.Id, new MediaOwnerScope(ownerId, Guid.Empty)));
             Assert.Empty(db.ChangeTracker.Entries());
+
+            var storedVariant = await db.MediaBinaries.AsNoTracking().SingleAsync(x => x.MediaId == tenant.Id);
+            Assert.Equal(MediaStorageProvider.Relational, storedVariant.StorageProvider);
+            Assert.Null(storedVariant.StorageLocator);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), storedVariant.ContentSha256);
+
+            // A partial rollout must never accept an external locator with no
+            // verified external writer/reader or reconciliation protocol.
+            using (var storageConnection = database.CreateConnection())
+            {
+                foreach (var invalidProvider in new[] { 1, 99 })
+                    await Assert.ThrowsAnyAsync<DbException>(() => storageConnection.ExecuteAsync(
+                        $"UPDATE {Q("MediaBinary")} SET {Q("StorageProvider")} = @Provider WHERE {Q("Id")} = @Id",
+                        new { Provider = invalidProvider, storedVariant.Id }));
+                await Assert.ThrowsAnyAsync<DbException>(() => storageConnection.ExecuteAsync(
+                    $"UPDATE {Q("MediaBinary")} SET {Q("StorageLocator")} = @Locator WHERE {Q("Id")} = @Id",
+                    new { Locator = "not-a-relational-locator", storedVariant.Id }));
+            }
 
             // The raw byte query itself must enforce scope, not only its HTTP caller.
             foreach (var (id, owner) in new[] { (system.Id, systemOwner), (tenant.Id, tenantOwner) })

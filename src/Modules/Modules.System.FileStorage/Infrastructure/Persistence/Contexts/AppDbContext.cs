@@ -48,6 +48,13 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 $"({purpose} = 1 AND {ownerKind} = 2 AND {mediaType} = 1 AND {status} = 2 AND " +
                 $"({released} IS NULL OR {released} >= {created}))"));
 
+            // Until the mixed-mode reader, writer and retention lifecycle are
+            // complete, prohibit object-backed rows even through direct SQL.
+            // Historical Data is retained; no storage locator is inferred.
+            modelBuilder.Entity<MediaBinary>().ToTable("MediaBinary", table => table.HasCheckConstraint(
+                "CK_MediaBinary_RelationalStorage",
+                $"{Q("StorageProvider")} = 0 AND {Q("StorageLocator")} IS NULL"));
+
             if (Database.IsNpgsql())
             {
                 // SQL Server keeps its existing varbinary and rowversion model.

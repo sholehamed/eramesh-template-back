@@ -60,6 +60,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                     WHERE b."MediaId" = @MediaId AND b."VariantType" = @VariantType
                       AND m."OwnerKind" = @OwnerKind AND m."OwnerUserId" = @OwnerUserId
                       AND m."AvatarReleasedAtUtc" IS NULL
+                      AND b."StorageProvider" = 0 AND b."StorageLocator" IS NULL
                       AND (m."OwnerTenantId" = @OwnerTenantId OR (m."OwnerTenantId" IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b."Id" LIMIT 1
                     """
@@ -69,6 +70,7 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Content
                     WHERE b.MediaId = @MediaId AND b.VariantType = @VariantType
                       AND m.OwnerKind = @OwnerKind AND m.OwnerUserId = @OwnerUserId
                       AND m.AvatarReleasedAtUtc IS NULL
+                      AND b.StorageProvider = 0 AND b.StorageLocator IS NULL
                       AND (m.OwnerTenantId = @OwnerTenantId OR (m.OwnerTenantId IS NULL AND @OwnerTenantId IS NULL))
                     ORDER BY b.Id
                     """;

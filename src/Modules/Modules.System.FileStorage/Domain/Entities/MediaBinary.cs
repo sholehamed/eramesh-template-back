@@ -1,4 +1,5 @@
 ﻿using Domain.Shared.Entities;
+using System.Security.Cryptography;
 using Modules.System.FileStorage.Domain.Common;
 
 namespace Modules.System.FileStorage.Domain.Entities
@@ -10,6 +11,9 @@ namespace Modules.System.FileStorage.Domain.Entities
         public string FileName { get; private set; } = default!;
         public string ContentType { get; private set; } = default!;
         public string Extension { get; private set; } = default!;
+        public MediaStorageProvider StorageProvider { get; private set; }
+        public string? StorageLocator { get; private set; }
+        public string? ContentSha256 { get; private set; }
         public byte[] Data { get; private set; } = default!;
         public long FileSize { get; private set; }
         public DateTime CreatedAt { get; private set; }
@@ -38,6 +42,8 @@ namespace Modules.System.FileStorage.Domain.Entities
                 FileName = fileName,
                 ContentType = contentType,
                 Extension = extension,
+                StorageProvider = MediaStorageProvider.Relational,
+                ContentSha256 = Convert.ToHexString(SHA256.HashData(data)),
                 Data = data,
                 FileSize = data.LongLength,
                 CreatedAt = DateTime.UtcNow
