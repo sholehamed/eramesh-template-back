@@ -1,4 +1,6 @@
 using Amazon.Runtime;
+using Hangfire;
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.EntityFrameworkCore;
@@ -108,6 +110,79 @@ public sealed partial class ProviderContractTests
             Assert.Equal(tombstone.OrphanedAtUtc, retained.OrphanedAtUtc);
             Assert.Equal(original.ContentSha256, retained.ContentSha256);
             Assert.Equal(binaryId, Assert.Single(await cleanup.ListAfterAsync(clock.GetUtcNow().UtcDateTime, 100)).BinaryId);
+
+            // Actual provider-backed Hangfire hash and lock, separate storage
+            // instances simulate a worker restart. Never start a job server.
+            var jobStorage = MediaJobStorage.Create(database, prepareSchema: true);
+            var restartedStorage = MediaJobStorage.Create(database, prepareSchema: false);
+            var sweep = new MediaObjectOrphanSweep(jobStorage, cleanup);
+            var restarted = new MediaObjectOrphanSweep(restartedStorage, cleanup);
+            string? StoredCheckpoint()
+            {
+                using var connection = restartedStorage.GetConnection();
+                var entries = connection.GetAllEntriesFromHash(MediaObjectOrphanSweep.StateKey);
+                return entries is not null && entries.TryGetValue("checkpoint", out var value) ? value : null;
+            }
+            void PutCheckpoint(string value)
+            {
+                using var connection = jobStorage.GetConnection();
+                using var transaction = connection.CreateWriteTransaction();
+                transaction.SetRangeInHash(MediaObjectOrphanSweep.StateKey,
+                    new Dictionary<string, string> { ["checkpoint"] = value });
+                transaction.Commit();
+            }
+
+            Assert.Null(StoredCheckpoint());
+            client.Body = data;
+            client.FailDelete = true;
+            await Assert.ThrowsAsync<IOException>(() => sweep.RunAsync(1));
+            Assert.Null(StoredCheckpoint());
+            Assert.Equal(data, client.Body);
+            client.FailDelete = false;
+            var first = await sweep.RunAsync(1);
+            Assert.Equal(1, first.Scanned);
+            Assert.Equal(1, first.AbsenceConfirmed);
+            Assert.False(first.CycleComplete);
+            var saved = Assert.IsType<string>(StoredCheckpoint());
+            Assert.DoesNotContain(owner.UserId.ToString(), saved);
+            Assert.DoesNotContain(key, saved);
+            client.Body = data; // late write while the cycle is paused
+            var complete = await restarted.RunAsync(1);
+            Assert.True(complete.CycleComplete);
+            Assert.Equal(0, complete.Scanned);
+            Assert.Equal(data, client.Body);
+            var completedState = Assert.IsType<string>(StoredCheckpoint());
+            Assert.NotEqual(saved, completedState);
+
+            client.FailDelete = true;
+            await Assert.ThrowsAsync<IOException>(() => restarted.RunAsync(1));
+            Assert.Equal(completedState, StoredCheckpoint());
+            client.FailDelete = false;
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => restarted.RunAsync(1, cancelled.Token));
+            }
+            Assert.Equal(completedState, StoredCheckpoint());
+
+            // Destination drift and malformed state must fail even before a
+            // scan or remote call, rather than resetting a durable cursor.
+            using (var wrongStore = new S3MediaObjectStore(new OrphanCleanupClient(key), "private-fixtures", new string('B', 64)))
+            {
+                var wrong = new MediaObjectOrphanSweep(jobStorage, new MediaObjectOrphanCleanup(db, wrongStore, clock));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => wrong.RunAsync());
+                Assert.Equal(completedState, StoredCheckpoint());
+            }
+            PutCheckpoint("{}");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.RunAsync());
+            Assert.Equal(data, client.Body);
+            PutCheckpoint(completedState);
+
+            var repeated = await restarted.RunAsync();
+            Assert.True(repeated.CycleComplete);
+            Assert.Equal(1, repeated.AbsenceConfirmed);
+            Assert.Null(client.Body);
+            Assert.Equal(1, await db.Set<MediaObjectWriteIntent>().CountAsync());
         }
         finally
         {
@@ -127,6 +202,7 @@ public sealed partial class ProviderContractTests
     {
         public byte[]? Body { get; set; }
         public int DeleteCalls { get; private set; }
+        public bool FailDelete { get; set; }
 
         public override async Task<PutObjectResponse> PutObjectAsync(PutObjectRequest request, CancellationToken ct = default)
         {
@@ -155,6 +231,7 @@ public sealed partial class ProviderContractTests
         {
             Assert.Equal(key, request.Key);
             DeleteCalls++;
+            if (FailDelete) throw new IOException("Synthetic interrupted delete.");
             Body = null;
             return Task.FromResult(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.NoContent });
         }
