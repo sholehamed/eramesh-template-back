@@ -20,8 +20,11 @@ public sealed record RecentTenantDto(
     bool IsActive,
     DateTime CreatedAt);
 
+public sealed record TenantRegistrationDay(DateOnly Day, int Count);
+
 public sealed record SuperDashboardDto
 {
+    public IReadOnlyList<TenantRegistrationDay> TenantRegistrations { get; init; } = [];
     public int TotalTenants { get; init; }
     public int ActiveTenants { get; init; }
     public int InactiveTenants { get; init; }
@@ -67,8 +70,11 @@ public sealed class SuperDashboardQueryHandler(IIdentityDbContext db)
             .Where(x => x.TenantId != DefaultSeedData.MasterTenant.Id);
         var nowUtc = DateTime.UtcNow;
 
+        var registrations = await RegistrationDaysAsync(tenants.Select(t => t.CreatedAt), nowUtc, cancellationToken);
+
         return new SuperDashboardDto
         {
+            TenantRegistrations = registrations,
             TotalTenants = totalTenants,
             ActiveTenants = activeTenants,
             InactiveTenants = totalTenants - activeTenants,
@@ -99,5 +105,25 @@ public sealed class SuperDashboardQueryHandler(IIdentityDbContext db)
                 .Take(6)
                 .ToListAsync(cancellationToken),
         };
+    }
+
+    // The rolling window uses Tehran civil days (UTC+03:30 since 2023).
+    public static async Task<TenantRegistrationDay[]> RegistrationDaysAsync(
+        IQueryable<DateTime> timestamps, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        const int offsetMinutes = 210;
+        const int days = 90;
+        var start = nowUtc.AddMinutes(offsetMinutes).Date.AddDays(1 - days);
+        var fromUtc = start.AddMinutes(-offsetMinutes);
+        var buckets = await timestamps
+            .Where(t => t >= fromUtc && t <= nowUtc)
+            .GroupBy(t => t.AddMinutes(offsetMinutes).Date)
+            .Select(g => new { Day = g.Key, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+        var counts = buckets.ToDictionary(row => DateOnly.FromDateTime(row.Day), row => row.Count);
+        return Enumerable.Range(0, days)
+            .Select(i => DateOnly.FromDateTime(start.AddDays(i)))
+            .Select(day => new TenantRegistrationDay(day, counts.GetValueOrDefault(day)))
+            .ToArray();
     }
 }
