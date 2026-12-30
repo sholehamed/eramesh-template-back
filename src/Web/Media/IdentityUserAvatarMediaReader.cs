@@ -5,9 +5,17 @@ using Modules.System.Identity.Application.Abstractions;
 namespace Server.Media;
 
 /// <summary>Identity verified the entity binding and permission; FileStorage verifies the target owner.</summary>
-public sealed class IdentityUserAvatarMediaReader(IMediaRepository repository) : IUserAvatarMediaReader
+public sealed class IdentityUserAvatarMediaReader(IMediaRepository repository) : IUserAvatarMediaReader, ISystemSelfAvatarReader
 {
-    public async Task<UserAvatarMedia?> OpenThumbnailAsync(Guid mediaId, Guid userId, Guid tenantId,
+    public Task<UserAvatarMedia?> OpenThumbnailAsync(Guid mediaId, Guid userId, Guid tenantId,
+        CancellationToken cancellationToken) =>
+        OpenOwnedAsync(mediaId, userId, tenantId, cancellationToken);
+
+    public Task<UserAvatarMedia?> OpenSystemThumbnailAsync(Guid mediaId, Guid userId,
+        CancellationToken cancellationToken) =>
+        OpenOwnedAsync(mediaId, userId, null, cancellationToken);
+
+    private async Task<UserAvatarMedia?> OpenOwnedAsync(Guid mediaId, Guid userId, Guid? tenantId,
         CancellationToken cancellationToken)
     {
         if (mediaId == Guid.Empty || userId == Guid.Empty || tenantId == Guid.Empty)
