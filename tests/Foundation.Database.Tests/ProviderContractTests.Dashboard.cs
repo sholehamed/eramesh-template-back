@@ -41,6 +41,13 @@ public sealed partial class ProviderContractTests
             Assert.Equal(1, days[^2].Count);
             Assert.Equal(new TenantRegistrationDay(new DateOnly(2026, 12, 31), 2), days[^1]);
             Assert.Equal(4, days.Sum(d => d.Count));
+
+            var dashboard = await new SuperDashboardQueryHandler(db)
+                .Handle(new SuperDashboardQuery(), default);
+            Assert.Equal(90, dashboard.UserRegistrations.Count);
+            Assert.Equal(90, dashboard.SettledOrdersByDay.Count);
+            Assert.Equal(dashboard.TenantRegistrations.Select(d => d.Day),
+                dashboard.SettledOrdersByDay.Select(d => d.Day));
         }
         finally
         {
