@@ -27,6 +27,14 @@ internal static class SystemAccountLifecyclePersistence
             x.UserType == UserType.System && x.ConcurrencyStamp == expectedVersion);
     }
 
+    internal static Task<int> SelfNameAsync(IdentityDbContext db, Guid id, string expected,
+        string first, string last, string version, DateTime now, CancellationToken ct) =>
+        Versioned(db, id, expected).Where(x => x.IsActive).ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.FirstName, first)
+            .SetProperty(x => x.LastName, last)
+            .SetProperty(x => x.ConcurrencyStamp, version)
+            .SetProperty(x => x.LastModifiedAt, now), ct);
+
     internal static Task<int> ProfileAsync(IdentityDbContext db, User previous, string expectedVersion,
         string first, string last, string email, string normalizedEmail, string stamp, string version,
         DateTime now, CancellationToken ct)
