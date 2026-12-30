@@ -164,6 +164,9 @@ public sealed partial class ProviderContractTests
             Assert.Equal(first.Profile, profileResult.Value);
             Assert.Equal("no-store", accepted.Response.Headers.CacheControl.ToString());
             var firstId = Assert.IsType<Guid>(first.MediaId);
+            ISystemSelfAvatarReader systemReader = reader;
+            Assert.Null(await systemReader.OpenSystemThumbnailAsync(firstId, actor.Id, default));
+            Assert.Null(await reader.OpenThumbnailAsync(firstId, actor.Id, Guid.Empty, default));
             Assert.Equal(firstId, await Persisted());
             Assert.Equal(firstId, (await Read())!.MediaId);
             Assert.NotEqual(before.Profile.Version, first.Profile.Version);
