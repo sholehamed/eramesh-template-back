@@ -51,6 +51,7 @@ namespace Server
                 typeof(IdentityPostgreSqlContextFactory).Assembly.FullName);
             builder.Services.AddScoped<IMediaOwnerContext, IdentityMediaOwnerContext>();
             builder.Services.AddScoped<IUserAvatarMediaReader, IdentityUserAvatarMediaReader>();
+            builder.Services.AddScoped<ISystemSelfAvatarReader, IdentityUserAvatarMediaReader>();
             builder.Services.AddScoped<IUserAvatarMediaWriter, IdentityUserAvatarMediaWriter>();
             builder.Services.AddScoped<ISystemSelfAvatarWriter, IdentityUserAvatarMediaWriter>();
             builder.Services.AddSingleton<AvatarUploadLimiter>();
