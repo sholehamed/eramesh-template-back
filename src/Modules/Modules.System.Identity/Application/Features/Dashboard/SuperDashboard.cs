@@ -25,6 +25,8 @@ public sealed record TenantRegistrationDay(DateOnly Day, int Count);
 public sealed record SuperDashboardDto
 {
     public IReadOnlyList<TenantRegistrationDay> TenantRegistrations { get; init; } = [];
+    public IReadOnlyList<TenantRegistrationDay> UserRegistrations { get; init; } = [];
+    public IReadOnlyList<TenantRegistrationDay> SettledOrdersByDay { get; init; } = [];
     public int TotalTenants { get; init; }
     public int ActiveTenants { get; init; }
     public int InactiveTenants { get; init; }
@@ -75,6 +77,13 @@ public sealed class SuperDashboardQueryHandler(IIdentityDbContext db)
         return new SuperDashboardDto
         {
             TenantRegistrations = registrations,
+            UserRegistrations = await RegistrationDaysAsync(users.Select(u => u.CreatedAt), nowUtc, cancellationToken),
+            // Count settlement events, including manual/code settlements. Never infer cash revenue.
+            SettledOrdersByDay = await RegistrationDaysAsync(nonMasterOrders
+                .Where(o => o.Status == "Settled")
+                .Select(o => (DateTime?)o.SettledAtUtc)
+                .Where(t => t.HasValue)
+                .Select(t => t!.Value), nowUtc, cancellationToken),
             TotalTenants = totalTenants,
             ActiveTenants = activeTenants,
             InactiveTenants = totalTenants - activeTenants,
