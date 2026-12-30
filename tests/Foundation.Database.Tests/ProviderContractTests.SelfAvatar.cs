@@ -71,6 +71,10 @@ public sealed partial class ProviderContractTests
                 new(new AvatarMediaWriter(new AvatarMediaStore(mediaDb, owners), owners), owners, releases, identity,
                     NullLogger<IdentityUserAvatarMediaWriter>.Instance);
             var bridge = Bridge(db);
+            ISystemSelfAvatarWriter systemWriter = bridge;
+            await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+                systemWriter.PrepareSystemAsync(actor.Id, Array.Empty<byte>(), "image/png", default));
+            Assert.False(await systemWriter.ReleaseSystemAsync(actor.Id, Guid.NewGuid(), default));
             var writer = new ObservedAvatarPreparation(bridge);
             var png = CreateAvatarFixture(64, 64, SKEncodedImageFormat.Png);
             Task<TenantSelfProfileWriter.AvatarBinding?> Read() =>
