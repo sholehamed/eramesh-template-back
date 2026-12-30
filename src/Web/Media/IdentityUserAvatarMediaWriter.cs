@@ -10,9 +10,17 @@ namespace Server.Media;
 /// <summary>Only the live request owner may prepare their own profile image.</summary>
 public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMediaOwnerContext owners,
     IAvatarMediaReleaseWriter releases, IdentityDbContext identity, ILogger<IdentityUserAvatarMediaWriter> logger)
-    : IUserAvatarMediaWriter
+    : IUserAvatarMediaWriter, ISystemSelfAvatarWriter
 {
-    public async Task<Guid> PrepareAsync(Guid userId, Guid tenantId, byte[] input, string? contentType,
+    public Task<Guid> PrepareAsync(Guid userId, Guid tenantId, byte[] input, string? contentType,
+        CancellationToken cancellationToken) =>
+        PrepareOwnedAsync(userId, tenantId, input, contentType, cancellationToken);
+
+    public Task<Guid> PrepareSystemAsync(Guid userId, byte[] input, string? contentType,
+        CancellationToken cancellationToken) =>
+        PrepareOwnedAsync(userId, null, input, contentType, cancellationToken);
+
+    private async Task<Guid> PrepareOwnedAsync(Guid userId, Guid? tenantId, byte[] input, string? contentType,
         CancellationToken cancellationToken)
     {
         var owner = new MediaOwnerScope(userId, tenantId);
@@ -38,7 +46,13 @@ public sealed class IdentityUserAvatarMediaWriter(IAvatarMediaWriter media, IMed
             throw new UserAvatarStorageContentionException();
         }
     }
-    public async Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId,
+    public Task<bool> TryReleaseTerminalAsync(Guid userId, Guid tenantId, Guid mediaId,
+        CancellationToken cancellationToken) => ReleaseOwnedAsync(userId, tenantId, mediaId, cancellationToken);
+
+    public Task<bool> ReleaseSystemAsync(Guid userId, Guid mediaId, CancellationToken cancellationToken) =>
+        ReleaseOwnedAsync(userId, null, mediaId, cancellationToken);
+
+    private async Task<bool> ReleaseOwnedAsync(Guid userId, Guid? tenantId, Guid mediaId,
         CancellationToken cancellationToken)
     {
         var owner = new MediaOwnerScope(userId, tenantId);

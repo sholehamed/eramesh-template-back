@@ -52,6 +52,7 @@ namespace Server
             builder.Services.AddScoped<IMediaOwnerContext, IdentityMediaOwnerContext>();
             builder.Services.AddScoped<IUserAvatarMediaReader, IdentityUserAvatarMediaReader>();
             builder.Services.AddScoped<IUserAvatarMediaWriter, IdentityUserAvatarMediaWriter>();
+            builder.Services.AddScoped<ISystemSelfAvatarWriter, IdentityUserAvatarMediaWriter>();
             builder.Services.AddSingleton<AvatarUploadLimiter>();
             builder.Services.AddScoped<IUserAvatarUploadAdmission, IdentityAvatarUploadAdmission>();
             builder.Services.AddScoped<AvatarRetentionCleanup>();
