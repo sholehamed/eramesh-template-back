@@ -26,3 +26,10 @@ public sealed class UserAvatarStorageContentionException : Exception
 {
     public UserAvatarStorageContentionException() : base("Avatar storage is busy. Retry later.") { }
 }
+
+/// <summary>System self only. The caller must validate the live account and binding version.</summary>
+public interface ISystemSelfAvatarWriter
+{
+    Task<Guid> PrepareSystemAsync(Guid userId, byte[] input, string? contentType, CancellationToken cancellationToken);
+    Task<bool> ReleaseSystemAsync(Guid userId, Guid mediaId, CancellationToken cancellationToken);
+}
