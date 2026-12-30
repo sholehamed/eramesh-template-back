@@ -7,5 +7,12 @@ public interface IUserAvatarMediaReader
         CancellationToken cancellationToken);
 }
 
+/// <summary>For a verified system self-profile binding only. Never resolves tenant media.</summary>
+public interface ISystemSelfAvatarReader
+{
+    Task<UserAvatarMedia?> OpenSystemThumbnailAsync(Guid mediaId, Guid userId,
+        CancellationToken cancellationToken);
+}
+
 /// <summary>The successful caller owns Content; no raw originals or storage locators.</summary>
 public sealed record UserAvatarMedia(Stream Content, string ContentType);
