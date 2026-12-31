@@ -36,6 +36,7 @@ namespace Server
             // Both providers are composed below. Deployed hosts start only
             // after read-only migration/seed/job/session checks.
             var contactDatabase = DatabaseConfiguration.Read(builder.Configuration);
+            builder.Services.AddSingleton<IContactInboxReader>(new ContactInboxReader(contactDatabase));
             if (builder.Configuration.GetValue<bool>("Contact:Enabled"))
             {
                 if (string.IsNullOrWhiteSpace(builder.Configuration["Tenant:WorkspaceBaseDomain"]))
