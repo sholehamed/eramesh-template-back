@@ -8,6 +8,17 @@ namespace Shinera.Identity.Tests;
 
 public class ContactIntakeTests
 {
+    [Fact]
+    public void AvailabilityRequiresPlatformHttpsAndDoesNotWrite()
+    {
+        using var intake = new ContactIntake("example.org", (_, _) => throw new InvalidOperationException());
+        var http = Request();
+        Assert.True(intake.Available(http.Request));
+        Assert.False(intake.Available(Request("tenant.example.org").Request));
+        http.Request.Scheme = "http";
+        Assert.False(intake.Available(http.Request));
+    }
+
     private static DefaultHttpContext Request(string host = "example.org", string body = "{}")
     {
         var http = new DefaultHttpContext();

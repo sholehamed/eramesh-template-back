@@ -149,6 +149,11 @@ namespace Server
                     .Accepts<ContactSubmission>("application/json")
                     .Produces(204).Produces(400).Produces(403).Produces(413)
                     .Produces(415).Produces(429).Produces(503);
+            app.MapGet("/api/public/contact/available", (HttpContext http) =>
+            {
+                http.Response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(http.RequestServices.GetService<ContactIntake>()?.Available(http.Request) == true);
+            }).AllowAnonymous().WithName("PublicContactAvailability");
             // Operational probes are deliberately outside the product API/permission
             // registry. Expose only status; use the internal container HTTP port.
             app.MapHealthChecks("/health/live", new HealthCheckOptions

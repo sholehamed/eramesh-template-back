@@ -17,11 +17,14 @@ public sealed class ContactIntake(string domain, Func<ContactSubmission, Cancell
                 QueueLimit = 0
             }));
 
+    public bool Available(HttpRequest request) =>
+        request.IsHttps && string.Equals(request.Host.Host, domain, StringComparison.OrdinalIgnoreCase);
+
     public async Task<IResult> SubmitAsync(HttpContext http)
     {
         var request = http.Request;
         http.Response.Headers.CacheControl = "no-store";
-        if (!request.IsHttps || !string.Equals(request.Host.Host, domain, StringComparison.OrdinalIgnoreCase)
+        if (!Available(request)
             || !string.Equals(request.Headers.Origin.ToString(), "https://" + request.Host.Value, StringComparison.OrdinalIgnoreCase)
             || http.Connection.RemoteIpAddress is not { } address)
             return Results.StatusCode(403);
