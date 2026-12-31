@@ -691,3 +691,13 @@ Internal only. Bounded descending cursor reads and separate message detail for t
 CONTACT.05 • System contact inbox. Deploy backend after CONTACT.02 migration, then UI. Apply reviewed Feature Registry changes and grant CONTACT-INBOX.READ explicitly for existing SuperAdmins. Keep public submissions disabled pending real-domain tests and privacy review. Separate summary/detail, 25 records per page, no implicit grants. Negative scope and cursor tests added. CI, browser and live permission acceptance pending.
 
 GET /api/system/ContactInbox/messages with optional beforeUtc and beforeId, GET /api/system/ContactInbox/messages/{id}. UI /system/contact-inbox. Roll back UI before API and preserve stored messages.
+
+## CONTACT.07 — Optional read-only release checks (OPEN for live acceptance)
+
+Internal operations only. No UI, API or database changes. Checked the public home fragment and system contact-inbox service against the combined main branches after backend #142/#143 and frontend #162/#163.
+
+1. Back up the application database. Run the new release's Migrator migrate job with the normal deployment configuration. Do not reuse a pre-contact Migrator image. Deploy Web with Contact__Enabled=false and deploy the matching frontend.
+2. Append `--contact disabled` to the normal scripts/ops/probe_release.py invocation. Require JSON false from /api/public/contact/available and HTTP 401 or 403 from anonymous GET /api/system/ContactInbox/messages. Neither a missing route nor an SPA fallback passes. Omitting the flag preserves existing probes.
+3. Review the system registry preview, apply the reviewed changes and verify the inbox menu, API links and CONTACT-INBOX.READ assignment for the intended system SuperAdmin. Verify /system/contact-inbox works for that user and rejects tenant accounts and ungranted accounts. Check trusted proxy identity, HTTPS and privacy settings before enabling intake.
+4. Set Contact__Enabled=true on the Web runtime and redeploy. Repeat with `--contact enabled`. Reload /#contact in a fresh browser session. With authorization, submit a synthetic message and confirm exactly one entry, the correct detail and contact channel. The probe never submits, signs in or prints response bodies. It cannot certify delivery, tenant isolation or authenticated access.
+5. Roll back by setting Contact__Enabled=false, redeploying Web and repeating the disabled check. Keep stored messages. Never include contact details or credentials in acceptance logs.
