@@ -705,3 +705,9 @@ Internal operations only. No UI, API or database changes. Checked the public hom
 ## CONTACT.08 — Public HTTP to isolated inbox (OPEN for CI and browser checks)
 
 Internal test coverage only. Inspected Angular contact.service.ts and contact-inbox.service.ts. No wire or UI change. The provider suite uses the Web route mappings via TestServer and a disposable database per test. It checks disabled intake, availability, cross-origin rejection, invalid input, a successful Persian message and rate limiting. The real reader verifies the single accepted record. The test does not run the live reverse proxy, authenticate to the management endpoints or exercise the browser. Keep CONTACT.07 rollout gates.
+
+## F07.05 — Opt-in publication for new profile avatars and public branding
+
+Default off. Deploy compatible readers and workers everywhere first. Configure backend runtime secrets only under FileStorage__ObjectStorage__ (Endpoint, Bucket, Region, AccessKey, SecretKey). Verify private conditional PUT and verified GET with a disposable bucket before enabling FileStorage__ObjectStorage__PublishAvatars__Enabled=true on web and workers. Upload a tenant profile image, inspect Hangfire AvatarPublicationJob and verify all three variants through authorized reads after restart. Check cross-tenant denial. No new endpoint, migration or permission. Public product artwork uses same-origin static paths independently.
+
+Queueing is best effort after database commit. Failed enqueue or exhausted retries can leave relational variants. No backfill, generic upload conversion or database purge. Turning publication off stops new work only. Keep the bucket, keys, provider-aware readers and backups for published rows. Leave orphan cleanup off pending separate acceptance. Live provider and browser validation pending.
