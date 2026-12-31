@@ -45,6 +45,12 @@ namespace Modules.System.FileStorage.Infrastructure
                 sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<S3MediaObjectStore>()));
             services.AddScoped<MediaObjectOrphanSweep>(sp => new MediaObjectOrphanSweep(
                 sp.GetRequiredService<JobStorage>(), sp.GetRequiredService<MediaObjectOrphanCleanup>()));
+            if (configuration.GetValue<bool>(AvatarPublicationJob.EnabledKey))
+            {
+                using var validated = S3MediaObjectStore.FromConfiguration(configuration);
+                services.AddScoped<AvatarPublicationQueue>();
+            }
+            services.AddScoped<AvatarPublicationJob>();
             services.AddScoped<MediaObjectOrphanJob>();
             services.AddHangfireServer();
             return services;
