@@ -10,17 +10,19 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
         private readonly IImageProcessor _imageProcessor;
         private readonly IVideoProcessor _videoProcessor;
         private readonly ITempFileWorkspace _tempFileWorkspace;
+        private readonly GeneralImagePublicationQueue? _publication;
 
         public MediaProcessingJob(
             IMediaRepository mediaRepository,
             IImageProcessor imageProcessor,
             IVideoProcessor videoProcessor,
-            ITempFileWorkspace tempFileWorkspace)
+            ITempFileWorkspace tempFileWorkspace, GeneralImagePublicationQueue? publication = null)
         {
             _mediaRepository = mediaRepository;
             _imageProcessor = imageProcessor;
             _videoProcessor = videoProcessor;
             _tempFileWorkspace = tempFileWorkspace;
+            _publication = publication;
         }
 
         public async Task ProcessAsync(Guid mediaId, CancellationToken cancellationToken = default)
@@ -123,6 +125,11 @@ namespace Modules.System.FileStorage.Infrastructure.Jobs
                 if (workspace is not null)
                     _tempFileWorkspace.Cleanup(workspace);
             }
+
+            // Queue only after the Ready state and variants are committed. A
+            // queue failure cannot turn a successful upload into a failed one.
+            if (media.MediaType == MediaType.Image)
+                _publication?.TryQueue(mediaId);
         }
     }
 }
