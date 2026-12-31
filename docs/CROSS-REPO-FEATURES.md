@@ -669,3 +669,7 @@ Owner pre-customer startup reported PNG with grayscale noise but no characters. 
 ## CONTACT.01 — Public inquiries (OPEN)
 
 Internal preparation. ContactSubmission and the inactive Angular contact form require name (100), message (2000), and email (254) or phone (32). Validate both when provided. No new endpoint, table, role, or live form. Next deliver dual-provider persistence via Migrator, rate-limited platform-only intake, no message contents in telemetry, centrally registered and seeded system-only inbox with negative tenant tests, and linked Angular integration. Keep the form inactive until the server and acceptance tests are ready. Backend first, then frontend. CI pending.
+
+## CONTACT.02 — Platform inbox storage (OPEN)
+
+Internal storage only. The deployment runner applies the provider-specific V1 schema on its locked application connection for migrate and bootstrap. No EF model or tenant data changes. Preserve foundation_contact_messages on rollback. The write adapter validates and normalizes before opening a connection. No route, inbox read, seed or public activation. Inspected frontend home.component.html and fp-contact/contact-form.ts in #160. No wire change. Next: platform host restrictions, abuse protection, telemetry exclusion, registry-backed system inbox permissions and linked UI. Provider tests in Foundation.Database.Tests pending CI. No production migration performed.
