@@ -53,18 +53,23 @@ def require(condition, message):
         raise ProbeError(message)
 
 
-def json_response(response):
+def json_value(response):
     status, mime, body = response
     require(status == 200 and mime == "application/json", "Expected HTTP 200 JSON from backend, not SPA.")
     try:
         value = json.loads(body)
     except (ValueError, UnicodeError):
         raise ProbeError("Invalid JSON response.") from None
+    return value
+
+
+def json_response(response):
+    value = json_value(response)
     require(isinstance(value, dict), "Expected JSON object.")
     return value
 
 
-def probe(public, backend, product, domain, bff=False, fetch=read):
+def probe(public, backend, product, domain, bff=False, fetch=read, *, contact=None):
     def check(label, action):
         try:
             action()
@@ -103,6 +108,16 @@ def probe(public, backend, product, domain, bff=False, fetch=read):
         status, mime, _ = fetch(public + "/bff/session")
         require(status == 401 and mime != "text/html", "Expected anonymous HTTP 401, not SPA or redirect.")
 
+    def contact_availability():
+        value = json_value(fetch(public + "/api/public/contact/available"))
+        require(type(value) is bool and value is (contact == "enabled"),
+                f"Expected contact availability to be {contact}.")
+
+    def anonymous_inbox():
+        status, mime, _ = fetch(public + "/api/system/ContactInbox/messages")
+        require(status in (401, 403) and mime != "text/html",
+                "Expected anonymous HTTP 401 or 403, not SPA, redirect or missing route.")
+
     check("internal liveness", lambda: health("/health/live"))
     check("internal readiness", lambda: health("/health/ready"))
     check("public product", product_config)
@@ -112,6 +127,10 @@ def probe(public, backend, product, domain, bff=False, fetch=read):
         check("anonymous BFF session", anonymous_session)
     else:
         print("NOT RUN anonymous BFF session (enable --bff when configured)")
+    if contact is not None:
+        require(contact in ("enabled", "disabled"), "Unknown contact expectation.")
+        check("contact availability " + contact, contact_availability)
+        check("anonymous contact inbox rejection", anonymous_inbox)
     print("Probe passed. Browser authentication, tenant isolation, image digest and restore remain separate checks.")
 
 
@@ -122,10 +141,12 @@ def main():
     parser.add_argument("--product", required=True, help="Expected Product__Key")
     parser.add_argument("--workspace-domain", required=True, help="Expected Tenant__WorkspaceBaseDomain")
     parser.add_argument("--bff", action="store_true", help="Require anonymous BFF session rejection")
+    parser.add_argument("--contact", choices=("disabled", "enabled"),
+                        help="Check public contact visibility and anonymous inbox rejection without posting")
     args = parser.parse_args()
     try:
         probe(origin(args.public, ("https",)), origin(args.backend, ("http", "https")),
-              args.product, args.workspace_domain, args.bff)
+              args.product, args.workspace_domain, args.bff, contact=args.contact)
     except ProbeError as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1

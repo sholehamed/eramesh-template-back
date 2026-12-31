@@ -25,14 +25,36 @@ class ProbeReleaseTests(unittest.TestCase):
     def json(value):
         return 200, "application/json", json.dumps(value).encode()
 
-    def run_probe(self, bff=True):
+    def run_probe(self, bff=True, contact=None):
         with contextlib.redirect_stdout(io.StringIO()):
-            probe(self.public, self.backend, "demo", "example.test", bff, self.responses.__getitem__)
+            probe(self.public, self.backend, "demo", "example.test", bff, self.responses.__getitem__, contact=contact)
 
     def test_complete_probe_and_bff_optional(self):
         self.run_probe()
         del self.responses[self.public + "/bff/session"]
         self.run_probe(False)
+
+    def test_contact_explicit_visibility_and_private_inbox(self):
+        for state in ("enabled", "disabled"):
+            self.responses[self.public + "/api/public/contact/available"] = self.json(state == "enabled")
+            for status in (401, 403):
+                self.responses[self.public + "/api/system/ContactInbox/messages"] = (status, "text/plain", b"")
+                self.run_probe(contact=state)
+
+    def test_contact_rejects_wrong_state_invalid_json_and_spa(self):
+        for response in (self.json(False), self.json(1), self.json("true"), self.json(None),
+                         (200, "application/json", b"{"), (200, "text/html", b"SPA"), (404, "text/plain", b"")):
+            self.responses[self.public + "/api/public/contact/available"] = response
+            with self.assertRaisesRegex(ProbeError, "contact availability"):
+                self.run_probe(contact="enabled")
+
+    def test_contact_rejects_public_redirect_or_missing_inbox(self):
+        self.responses[self.public + "/api/public/contact/available"] = self.json(False)
+        for status, mime in ((200, "application/json"), (302, "text/plain"), (404, "text/plain"),
+                             (401, "text/html"), (500, "text/plain")):
+            self.responses[self.public + "/api/system/ContactInbox/messages"] = (status, mime, b"")
+            with self.assertRaisesRegex(ProbeError, "inbox rejection"):
+                self.run_probe(contact="disabled")
 
     def test_fails_unhealthy_storage(self):
         self.responses[self.backend + "/health/ready"] = (503, "text/plain", b"Unhealthy")
