@@ -6,7 +6,7 @@ using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Content;
 
-// Explicit internal transition, NOT registered, scheduled or exposed over HTTP.
+// Internal transition invoked by the opt-in avatar worker only.
 // Dedicated avatars are complete before insertion and cannot be reprocessed by
 // the generic job. General-media publication remains disabled until its
 // processing/retention coordination is reviewed. Never deletes relational Data.
