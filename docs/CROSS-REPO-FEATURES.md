@@ -673,3 +673,7 @@ Internal preparation. ContactSubmission and the inactive Angular contact form re
 ## CONTACT.02 — Platform inbox storage (OPEN)
 
 Internal storage only. The deployment runner applies the provider-specific V1 schema on its locked application connection for migrate and bootstrap. No EF model or tenant data changes. Preserve foundation_contact_messages on rollback. The write adapter validates and normalizes before opening a connection. No route, inbox read, seed or public activation. Inspected frontend home.component.html and fp-contact/contact-form.ts in #160. No wire change. Next: platform host restrictions, abuse protection, telemetry exclusion, registry-backed system inbox permissions and linked UI. Provider tests in Foundation.Database.Tests pending CI. No production migration performed.
+
+## CONTACT.03 — Gated contact submission (OPEN)
+
+CONTACT.03 · OPEN. POST /api/public/contact, JSON contactName/contactPhone/contactEmail/contactMessage, 204 only on persistence. Backend first after Migrator, then frontend. Keep Contact:Enabled off (default) and the component unmounted until system inbox, trusted proxy checks, telemetry/privacy review and browser acceptance. Per-process limit 3 per client IP per 10 minutes, 16 KiB body. No automatic retries. Local SDK absent. Tests added for CI.
