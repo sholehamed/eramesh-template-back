@@ -8,6 +8,7 @@ using Modules.System.FileStorage.Infrastructure.Jobs;
 using Modules.System.Bff;
 using Server.Bff;
 using Server.Media;
+using Server.Contact;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.Identity.Application.Abstractions;
 using Modules.System.Observability;
@@ -34,7 +35,14 @@ namespace Server
             builder.Services.AddSingleton(product);
             // Both providers are composed below. Deployed hosts start only
             // after read-only migration/seed/job/session checks.
-            _ = DatabaseConfiguration.Read(builder.Configuration);
+            var contactDatabase = DatabaseConfiguration.Read(builder.Configuration);
+            if (builder.Configuration.GetValue<bool>("Contact:Enabled"))
+            {
+                if (string.IsNullOrWhiteSpace(builder.Configuration["Tenant:WorkspaceBaseDomain"]))
+                    throw new InvalidOperationException("Contact requires an explicit platform domain.");
+                builder.Services.AddSingleton(_ => new ContactIntake(product.WorkspaceBaseDomain,
+                    new ContactInboxWriter(contactDatabase).StoreAsync));
+            }
 
             // FR-18B: isolated, opt-in telemetry; no Identity or Tenant DB writes.
             builder.Services.AddFoundationObservability(builder.Configuration, builder.Environment);
@@ -134,6 +142,12 @@ namespace Server
             MediaObjectOrphanJob.RegisterIfEnabled(app.Services, configuration);
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
+            if (app.Services.GetService<ContactIntake>() is { } intake)
+                app.MapPost("/api/public/contact", (Func<HttpContext, Task<IResult>>)intake.SubmitAsync)
+                    .AllowAnonymous().WithName("SubmitPublicContact")
+                    .Accepts<ContactSubmission>("application/json")
+                    .Produces(204).Produces(400).Produces(403).Produces(413)
+                    .Produces(415).Produces(429).Produces(503);
             // Operational probes are deliberately outside the product API/permission
             // registry. Expose only status; use the internal container HTTP port.
             app.MapHealthChecks("/health/live", new HealthCheckOptions
