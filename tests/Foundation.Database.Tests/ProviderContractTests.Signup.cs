@@ -878,6 +878,87 @@ public sealed partial class ProviderContractTests
             Assert.Equal(terminal.Status == "Settled", await setup.TenantSubscriptions.IgnoreQueryFilters(["tenant"])
                 .AnyAsync(x => x.SourceOrderId == single.Id));
 
+            // The real core-only manifest can publish, advertise, provision and
+            // settle a paid base workspace without granting a commercial module.
+            var baseCatalog = new SystemPlanCatalogAdminService(setup);
+            Assert.Empty(await baseCatalog.CommercialModulesAsync(default));
+            var baseDraft = await baseCatalog.CreateAsync(new(
+                "base-workspace", "Base workspace", null, null, "Base workspace", null), default);
+            Assert.True(baseDraft.Ok, baseDraft.Code);
+            var baseVersion = baseDraft.Id!.Value;
+            var baseSave = await baseCatalog.ReplaceDraftAsync(baseVersion, new(
+                "Base workspace", null, null, false, 0, [],
+                [new("monthly", "IRR", 12000m)], [],
+                [new("Benefit", null, "Workspace", null, false, 0)]), default);
+            Assert.True(baseSave.Ok, baseSave.Code);
+            var basePreview = await baseCatalog.PreviewAsync(baseVersion, default);
+            Assert.True(basePreview.CanPublish, string.Join(",", basePreview.Issues));
+            Assert.Empty(basePreview.EffectiveModuleCodes);
+            var basePublished = await baseCatalog.PublishAsync(baseVersion, basePreview.Fingerprint, default);
+            Assert.True(basePublished.Ok, basePublished.Code);
+            var publicCards = await PublicPlans.ReadCardsAsync(setup, ModuleResourceContracts.Current(), [],
+                DateTime.UtcNow, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            var baseCard = Assert.Single(publicCards);
+            Assert.Equal(baseVersion, baseCard.VersionId);
+            Assert.Equal(12000m, Assert.Single(baseCard.Prices).Amount);
+
+            var baseCustomer = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<PublicSignup.SignupReceipt>>(
+                await Register(input with
+                {
+                    PlanKey = "base-workspace",
+                    PromoCode = null,
+                    Tenant = input.Tenant! with { Slug = "base-workspace" },
+                    Owner = input.Owner! with { Mobile = "09123456786", Email = "base@example.test" },
+                    CaptchaToken = provider.CreateProtector("OfflineCaptcha.v1").Protect(
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        { Code = "ABCDE", ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(5) }))
+                }, ModuleResourceContracts.Current())).Value!;
+            Assert.Equal("pending_activation", baseCustomer.PlanStatus);
+            var baseContext = new TenantContext();
+            baseContext.InitializeTenant(baseCustomer.OwnerUserId, baseCustomer.TenantId,
+                [baseCustomer.TenantId], [baseCustomer.TenantId], baseCustomer.TenantId);
+            var baseWrites = new TrustedTenantWriteScope(Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustedTenantWriteScope>.Instance);
+            var baseOptions = new DbContextOptionsBuilder<IdentityDbContext>(options.Options)
+                .AddInterceptors(new TenantSaveChangesInterceptor(baseContext, baseWrites));
+            var baseCode = await IssuePayment(12000m, at: DateTime.UtcNow);
+            Assert.True(baseCode.Ok, baseCode.Code);
+            await using (var baseDb = new IdentityDbContext(baseOptions.Options, baseContext))
+            {
+                Assert.Equal(200, Status(await TenantWorkspace.Get(baseContext, baseDb, new DefaultHttpContext(), default)));
+                var baseOrder = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantPlanCheckoutService.OrderResult>>(
+                    await TenantWorkspace.CreateMyPlanOrder(baseContext, baseDb, new DefaultHttpContext(),
+                        new(baseVersion, "monthly", "base-checkout-000001"), default)).Value!;
+                Assert.True(baseOrder.Ok, baseOrder.Code);
+                Assert.Equal("Pending", baseOrder.Order!.Status);
+                var unpaidBase = await new TenantCommercialEntitlementReader(baseDb, baseContext)
+                    .ReadCurrentAsync(DateTime.UtcNow);
+                Assert.False(unpaidBase.HasCommercialEntitlement);
+                Assert.Equal("NotSubscribed", unpaidBase.Status);
+                var basePaid = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantPlanCheckoutService.OrderResult>>(
+                    await TenantWorkspace.RedeemMyPlanOrderPaymentCode(baseContext, baseDb, new DefaultHttpContext(),
+                        baseWrites, baseOrder.Order.Id, new(baseCode.SecretCode), default)).Value!;
+                Assert.Equal("payment_code_settled_and_activated", basePaid.Code);
+                var baseSnapshot = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantCommercialEntitlementSnapshot>>(
+                    await TenantWorkspace.GetSubscriptionShadow(baseContext, baseDb, new DefaultHttpContext(), default)).Value!;
+                Assert.Equal("Active", baseSnapshot.Status);
+                Assert.Equal("verified_base_subscription", baseSnapshot.Reason);
+                Assert.Equal("Base workspace", baseSnapshot.PlanTitle);
+                Assert.Equal(basePaid.SubscriptionId, baseSnapshot.SubscriptionId);
+                Assert.False(baseSnapshot.HasCommercialEntitlement);
+                Assert.Empty(baseSnapshot.ModuleCodes);
+                Assert.Empty(baseSnapshot.Capabilities);
+                var baseUsage = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantUsageProjection>>(
+                    await TenantWorkspace.GetCurrentSubscriptionUsage(baseContext, baseDb, new DefaultHttpContext(), default)).Value!;
+                Assert.Equal("Active", baseUsage.Status);
+                Assert.Equal(basePaid.SubscriptionId, baseUsage.SubscriptionId);
+                Assert.Empty(baseUsage.Items);
+                Assert.False(await baseDb.TenantModules.AnyAsync());
+                var expiredBase = await new TenantCommercialEntitlementReader(baseDb, baseContext)
+                    .ReadCurrentAsync(baseSnapshot.EndsAtUtc!.Value.AddSeconds(1));
+                Assert.Equal("subscription_expired", expiredBase.Reason);
+                Assert.False(expiredBase.HasCommercialEntitlement);
+            }
+
             // A live explicit deny defeats the Owner fallback for cancellation.
             var cancelPermission = await setup.Permissions.AsNoTracking().SingleAsync(
                 x => x.Code == TenantWorkspacePermissionCatalog.SubscriptionCancel);

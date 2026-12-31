@@ -68,10 +68,9 @@ public static class PublicPlans
             {
                 var plan = await reader.ReadAsync(
                     version.Id, resourceContracts, capabilityContracts, nowUtc, ct);
-                // No empty, non-saleable or unregistered products. An active
-                // display page is not proof of a purchasable entitlement.
-                if (plan.ModuleCodes.Count == 0 || plan.Prices.Count == 0 ||
-                    plan.PlanCode.Length > 20)
+                // A reviewed base workspace plan needs no commercial modules.
+                // The reader still rejects unknown/undeployed module bindings.
+                if (plan.Prices.Count == 0 || plan.PlanCode.Length > 20)
                     continue;
 
                 cards.Add(new PublicPlanCard(
