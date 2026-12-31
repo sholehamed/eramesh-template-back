@@ -110,6 +110,21 @@ namespace Server
                 });
             });
         }
+        public static void MapContactEndpoints(WebApplication app)
+        {
+            if (app.Services.GetService<ContactIntake>() is { } intake)
+                app.MapPost("/api/public/contact", (Func<HttpContext, Task<IResult>>)intake.SubmitAsync)
+                    .AllowAnonymous().WithName("SubmitPublicContact")
+                    .Accepts<ContactSubmission>("application/json")
+                    .Produces(204).Produces(400).Produces(403).Produces(413)
+                    .Produces(415).Produces(429).Produces(503);
+            app.MapGet("/api/public/contact/available", (HttpContext http) =>
+            {
+                http.Response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(http.RequestServices.GetService<ContactIntake>()?.Available(http.Request) == true);
+            }).AllowAnonymous().WithName("PublicContactAvailability");
+        }
+
         public static void RegisterApps(this WebApplication app, IConfiguration configuration)
         {
             app.UseForwardedHeaders(app.Services.GetRequiredService<ForwardedHeadersOptions>());
@@ -143,17 +158,7 @@ namespace Server
             MediaObjectOrphanJob.RegisterIfEnabled(app.Services, configuration);
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
-            if (app.Services.GetService<ContactIntake>() is { } intake)
-                app.MapPost("/api/public/contact", (Func<HttpContext, Task<IResult>>)intake.SubmitAsync)
-                    .AllowAnonymous().WithName("SubmitPublicContact")
-                    .Accepts<ContactSubmission>("application/json")
-                    .Produces(204).Produces(400).Produces(403).Produces(413)
-                    .Produces(415).Produces(429).Produces(503);
-            app.MapGet("/api/public/contact/available", (HttpContext http) =>
-            {
-                http.Response.Headers.CacheControl = "no-store";
-                return TypedResults.Ok(http.RequestServices.GetService<ContactIntake>()?.Available(http.Request) == true);
-            }).AllowAnonymous().WithName("PublicContactAvailability");
+            MapContactEndpoints(app);
             // Operational probes are deliberately outside the product API/permission
             // registry. Expose only status; use the internal container HTTP port.
             app.MapHealthChecks("/health/live", new HealthCheckOptions
