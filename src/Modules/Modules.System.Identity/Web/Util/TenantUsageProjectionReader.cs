@@ -76,6 +76,11 @@ public sealed class TenantUsageProjectionReader(
             return new("Unavailable", "tenant_scope_invalid", null, []);
         }
 
+        // A paid base plan has a verified period but no commercial usage meters.
+        if (entitlement.Status == "Active" && !entitlement.HasCommercialEntitlement &&
+            entitlement.SubscriptionId is Guid baseSubscriptionId)
+            return new("Active", entitlement.Reason, baseSubscriptionId, []);
+
         if (!entitlement.HasCommercialEntitlement ||
             entitlement.SubscriptionId is not Guid subscriptionId ||
             entitlement.StartsAtUtc is null ||

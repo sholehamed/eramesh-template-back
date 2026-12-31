@@ -483,7 +483,7 @@ public sealed class PlanCatalogSqlServerTests
             var draftId = created.Id!.Value;
             var empty = await admin.PreviewAsync(draftId, CancellationToken.None);
             Assert.False(empty.CanPublish);
-            Assert.Contains("no_commercial_module", empty.Issues);
+            Assert.DoesNotContain("no_commercial_module", empty.Issues);
             Assert.Contains("no_current_valid_price", empty.Issues);
             Assert.False((await admin.PublishAsync(
                 draftId, empty.Fingerprint, CancellationToken.None)).Ok);

@@ -206,10 +206,6 @@ public sealed class TenantPlanCheckoutService(
                 return new OrderResult(false, "plan_not_saleable");
             }
 
-            // No code-owned business implementation => no checkout.
-            if (plan.ModuleCodes.Count == 0)
-                return new OrderResult(false, "no_commercial_modules");
-
             var price = plan.Prices.SingleOrDefault(x =>
                 x.BillingCycle == request.BillingCycle && x.Currency == "IRR");
             if (price is null || price.Amount < 0)
@@ -446,7 +442,7 @@ public sealed class TenantPlanCheckoutService(
                 {
                     var plan = await new PublishedPlanCatalogReader(db).ReadAsync(
                         order.PlanVersionId, resources, capabilities, nowUtc, ct);
-                    if (plan.ModuleCodes.Count == 0 || !plan.Prices.Any(x =>
+                    if (!plan.Prices.Any(x =>
                         x.BillingCycle == order.BillingCycle && x.Currency == order.Currency && x.Amount == order.GrossAmount))
                         return new OrderResult(false, "plan_offer_unavailable");
                 }
@@ -561,8 +557,7 @@ public sealed class TenantPlanCheckoutService(
             {
                 var plan = await new PublishedPlanCatalogReader(db).ReadAsync(
                     order.PlanVersionId, resources, capabilities, nowUtc, ct);
-                if (plan.ModuleCodes.Count == 0 ||
-                    !plan.Prices.Any(x => x.BillingCycle == order.BillingCycle &&
+                if (!plan.Prices.Any(x => x.BillingCycle == order.BillingCycle &&
                         x.Currency == order.Currency && x.Amount == order.GrossAmount))
                     return new OrderResult(false, "plan_offer_unavailable");
             }

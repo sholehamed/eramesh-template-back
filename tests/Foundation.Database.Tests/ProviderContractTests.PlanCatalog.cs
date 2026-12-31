@@ -67,7 +67,7 @@ public sealed partial class ProviderContractTests
             var preview = Assert.IsAssignableFrom<SystemPlanCatalogAdminService.DraftPreview>(
                 Assert.IsAssignableFrom<IValueHttpResult>(result[3]).Value);
             Assert.False(preview.CanPublish);
-            Assert.Contains("no_commercial_module", preview.Issues);
+            Assert.Contains("no_current_valid_price", preview.Issues);
 
             db.UserPermissions.Add(new UserPermission
                 { TenantId = master.Id, UserId = user.Id, PermissionId = permission.Id, IsGranted = false });
@@ -151,7 +151,7 @@ public sealed partial class ProviderContractTests
             var draftId = created.Id!.Value;
             var empty = await admin.PreviewAsync(draftId, CancellationToken.None);
             Assert.False(empty.CanPublish);
-            Assert.Contains("no_commercial_module", empty.Issues);
+            Assert.DoesNotContain("no_commercial_module", empty.Issues);
             Assert.Contains("no_current_valid_price", empty.Issues);
             Assert.False((await admin.PublishAsync(
                 draftId, empty.Fingerprint, CancellationToken.None)).Ok);

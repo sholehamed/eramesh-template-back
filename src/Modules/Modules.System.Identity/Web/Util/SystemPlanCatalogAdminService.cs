@@ -542,7 +542,8 @@ public sealed class SystemPlanCatalogAdminService(
                 issues.Add("unregistered_or_noncommercial_module");
             else effective.Add(module.Code);
         }
-        if (effective.Count == 0) issues.Add("no_commercial_module");
+        // A reviewed plan may sell a base workspace subscription without commercial modules.
+        // Invalid bindings above still block publication and no capabilities may be unowned.
 
         // A database row does not register executable capability behavior.
         // Reject fake/foreign/invalid typed allowance values on either the

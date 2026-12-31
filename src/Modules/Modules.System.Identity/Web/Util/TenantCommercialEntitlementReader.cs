@@ -136,8 +136,10 @@ public sealed class TenantCommercialEntitlementReader(
                 resourceContracts ?? ModuleResourceContracts.Current(),
                 capabilityContracts ?? [], nowUtc, ct);
 
+            // Settlement proves an active subscription, not a commercial grant.
+            // A base workspace subscription has no modules or typed capabilities.
             if (plan.ModuleCodes.Count == 0)
-                return Unlicensed("Unavailable", "no_code_owned_commercial_modules",
+                return Unlicensed("Active", "verified_base_subscription",
                     current.Id, current.PlanVersionId, current.StartsAtUtc, current.EndsAtUtc);
 
             return new("Active", "verified_subscription_shadow",
