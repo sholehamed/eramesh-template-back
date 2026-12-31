@@ -66,6 +66,7 @@ public static class DeploymentMigrationRunner
 
         await MigrationLedger.VerifyCurrentAsync(identity, cancellationToken);
         await MigrationLedger.VerifyCurrentAsync(media, cancellationToken);
+        await ContactInboxSchema.ApplyAsync(connection, database.Provider, cancellationToken);
         if (bffConnection is not null)
             await BffStorageSchema.ApplyAsync(bffConnection, database.Provider, cancellationToken);
 
