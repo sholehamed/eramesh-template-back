@@ -1,3 +1,4 @@
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Application.Shared.Exceptions;
 using Modules.System.FileStorage.Application.Abstraction.Interfaces;
 using Modules.System.FileStorage.Domain.Common;
@@ -11,7 +12,8 @@ namespace Modules.System.FileStorage.Infrastructure.MediaProcessing;
 /// fully decode, then reuse the existing image encoder. Never enqueue untrusted
 /// avatar payloads or mark a record Ready before all variants are durable.
 /// </summary>
-public sealed class AvatarMediaWriter(IAvatarMediaStore store, IMediaOwnerContext owners) : IAvatarMediaWriter
+public sealed class AvatarMediaWriter(IAvatarMediaStore store, IMediaOwnerContext owners,
+    AvatarPublicationQueue? publication = null) : IAvatarMediaWriter
 {
     public async Task<Guid> CreateAsync(byte[] input, string? contentType, CancellationToken cancellationToken = default)
     {
@@ -84,6 +86,7 @@ public sealed class AvatarMediaWriter(IAvatarMediaStore store, IMediaOwnerContex
             processed.ThumbnailFileName, processed.ThumbnailContentType, processed.ThumbnailExtension, processed.ThumbnailBytes));
         media.MarkReady(width, height, null);
         await store.StoreAsync(media, owner, cancellationToken);
+        publication?.TryQueue(id, media.Binaries.Select(binary => binary.Id).ToArray(), owner.UserId, tenant);
         return id;
     }
 }
