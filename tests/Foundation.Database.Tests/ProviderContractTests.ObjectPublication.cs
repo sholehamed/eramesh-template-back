@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Modules.System.FileStorage.Infrastructure.Jobs;
 using Amazon.S3.Model;
 using Microsoft.EntityFrameworkCore;
 using Infrastructure.Shared.Persistence;
@@ -84,7 +87,15 @@ public sealed partial class ProviderContractTests
             await db.MediaBinaries.Where(b => b.Id == thumbnail.Id).ExecuteUpdateAsync(setters =>
                 setters.SetProperty(b => b.Data, data));
             client.BeforePut = null;
-            Assert.True(await publish.PublishAvatarVariantAsync(avatar.Id, thumbnail.Id, owner));
+            var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            using var services = new ServiceCollection()
+                .AddScoped(_ => new AppDbContext(options.Options))
+                .AddSingleton(store).BuildServiceProvider();
+            var job = new AvatarPublicationJob(services.GetRequiredService<IServiceScopeFactory>(), config);
+            await job.RunAsync(avatar.Id, [thumbnail.Id], owner.UserId, owner.TenantId!.Value, CancellationToken.None);
+            Assert.Equal(reads, client.GetCalls);
+            config[AvatarPublicationJob.EnabledKey] = "true";
+            await job.RunAsync(avatar.Id, [thumbnail.Id], owner.UserId, owner.TenantId!.Value, CancellationToken.None);
             string key = MediaObjectAddress.Create(owner, avatar.Id, thumbnail.Id, MediaVariantType.Thumbnail).Key;
             row = await db.MediaBinaries.AsNoTracking().SingleAsync(b => b.Id == thumbnail.Id);
             Assert.Equal(MediaStorageProvider.ObjectStorage, row.StorageProvider);
