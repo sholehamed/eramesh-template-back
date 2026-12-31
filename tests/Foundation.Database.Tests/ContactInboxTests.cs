@@ -40,6 +40,10 @@ public sealed class ContactInboxTests
             await using var db = (DbConnection)database.CreateConnection();
             await db.OpenAsync();
             await ContactInboxSchema.ApplyAsync(db, provider, CancellationToken.None);
+            var inbox = new ContactInboxReader(database);
+            Assert.Empty((await inbox.ListAsync(10, null, CancellationToken.None)).Items);
+            Assert.Null(await inbox.FindAsync(Guid.NewGuid(), CancellationToken.None));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => inbox.ListAsync(101, null, CancellationToken.None));
             var writer = new ContactInboxWriter(database);
             var message = new ContactSubmission(" نمونه ", null, "۰۹۱۲ ۳۴۵ ۶۷۸۹", "پیام 'آزمایشی'");
             await writer.StoreAsync(message, CancellationToken.None);
@@ -51,6 +55,23 @@ public sealed class ContactInboxTests
                 new { phone = "09123456789" });
             Assert.Equal(message.ContactMessage, body);
             Assert.Equal(1, await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM foundation_contact_messages"));
+
+            var original = Assert.Single((await inbox.ListAsync(1, null, CancellationToken.None)).Items);
+            var detail = await inbox.FindAsync(original.Id, CancellationToken.None);
+            Assert.NotNull(detail);
+            Assert.Equal("نمونه", detail.SenderName);
+            Assert.Equal("09123456789", detail.Phone);
+            Assert.Null(detail.Email);
+            Assert.Equal(message.ContactMessage, detail.Message);
+            await writer.StoreAsync(message with { ContactName = "دوم" }, CancellationToken.None);
+            await db.ExecuteAsync("UPDATE foundation_contact_messages SET received_utc = @stamp",
+                new { stamp = DateTime.UtcNow.Date });
+            var first = await inbox.ListAsync(1, null, CancellationToken.None);
+            Assert.NotNull(first.Next);
+            Assert.Equal(DateTimeKind.Utc, first.Next.ReceivedUtc.Kind);
+            var second = await inbox.ListAsync(1, first.Next, CancellationToken.None);
+            Assert.Null(second.Next);
+            Assert.NotEqual(Assert.Single(first.Items).Id, Assert.Single(second.Items).Id);
         }
         finally
         {
