@@ -164,4 +164,100 @@ public sealed partial class ProviderContractTests
             await db.Database.EnsureDeletedAsync();
         }
     }
+
+    [Fact]
+    public async Task General_image_worker_publishes_only_ready_exactly_owned_binaries_and_retains_source()
+    {
+        var database = CreateDisposableDatabase();
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        database.ConfigureContext(options, "mediastorage", typeof(AppDbContext), typeof(MediaPostgreSqlContextFactory).Assembly.FullName);
+        await using var db = new AppDbContext(options.Options);
+        try
+        {
+            await db.Database.MigrateAsync();
+            var owner = new MediaOwnerScope(Guid.NewGuid(), null);
+            byte[] data = [1, 2, 3, 255];
+            var image = Media.CreateOwned(Guid.NewGuid(), "logo.png", "image/png", data.LongLength,
+                MediaType.Image, owner.UserId, null);
+            var binary = MediaBinary.Create(Guid.NewGuid(), image.Id, MediaVariantType.Original,
+                "logo.png", "image/png", ".png", data);
+            image.AddBinary(binary);
+            db.Media.Add(image);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var client = new LostAckObjectClient { LoseAcknowledgement = false };
+            using var store = new S3MediaObjectStore(client, "private-fixtures", new string('A', 64));
+            var executor = new MediaObjectPublicationExecutor(db, store);
+            var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            using var services = new ServiceCollection()
+                .AddScoped(_ => new AppDbContext(options.Options))
+                .AddSingleton(store).BuildServiceProvider();
+            var job = new GeneralImagePublicationJob(services.GetRequiredService<IServiceScopeFactory>(), config);
+
+            await job.RunAsync(image.Id, CancellationToken.None);
+            config[GeneralImagePublicationJob.EnabledKey] = "true";
+            await job.RunAsync(image.Id, CancellationToken.None); // still Pending
+            Assert.Equal(0, client.GetCalls);
+            Assert.Equal(0, client.PutCalls);
+
+            await db.Media.Where(m => m.Id == image.Id).ExecuteUpdateAsync(setters =>
+                setters.SetProperty(m => m.ProcessingStatus, MediaProcessingStatus.Ready));
+            Assert.False(await executor.PublishAvatarVariantAsync(image.Id, binary.Id, owner));
+            Assert.False(await executor.PublishGeneralImageVariantAsync(image.Id, binary.Id,
+                new MediaOwnerScope(Guid.NewGuid(), null)));
+            Assert.False(await executor.PublishGeneralImageVariantAsync(image.Id, binary.Id,
+                new MediaOwnerScope(owner.UserId, Guid.NewGuid())));
+            Assert.Equal(0, client.PutCalls);
+
+            // A reprocessing transition during remote I/O invalidates routing.
+            client.BeforePut = async () =>
+            {
+                await using var independent = new AppDbContext(options.Options);
+                await independent.Media.Where(m => m.Id == image.Id).ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(m => m.ProcessingStatus, MediaProcessingStatus.Processing));
+            };
+            await job.RunAsync(image.Id, CancellationToken.None);
+            var row = await db.MediaBinaries.AsNoTracking().SingleAsync(b => b.Id == binary.Id);
+            Assert.Equal(MediaStorageProvider.Relational, row.StorageProvider);
+            Assert.Null(row.StorageLocator);
+            Assert.Equal(data, row.Data);
+
+            // The follow-up successful processing attempt can reconcile its
+            // existing journal/object using the same stable original ID.
+            client.BeforePut = null;
+            await db.Media.Where(m => m.Id == image.Id).ExecuteUpdateAsync(setters =>
+                setters.SetProperty(m => m.ProcessingStatus, MediaProcessingStatus.Ready));
+            await job.RunAsync(image.Id, CancellationToken.None);
+            row = await db.MediaBinaries.AsNoTracking().SingleAsync(b => b.Id == binary.Id);
+            Assert.Equal(MediaStorageProvider.ObjectStorage, row.StorageProvider);
+            Assert.Equal(MediaObjectAddress.Create(owner, image.Id, binary.Id, MediaVariantType.Original).Key, row.StorageLocator);
+            Assert.Equal(data, row.Data);
+
+            var reader = new ProviderMediaContentReader(db, () => new S3MediaObjectStore(
+                new ProviderReadClient(request =>
+                {
+                    Assert.Equal(row.StorageLocator, request.Key);
+                    return Task.FromResult(new GetObjectResponse
+                    {
+                        HttpStatusCode = HttpStatusCode.OK, ContentLength = data.LongLength,
+                        ResponseStream = new MemoryStream(data)
+                    });
+                }), "private-fixtures", new string('A', 64)));
+            await using (var download = await reader.OpenDownloadStreamAsync(image.Id, MediaVariantType.Original, owner))
+            {
+                Assert.NotNull(download);
+                using var buffer = new MemoryStream();
+                await download!.Content.CopyToAsync(buffer);
+                Assert.Equal(data, buffer.ToArray());
+            }
+            Assert.Null(await reader.OpenDownloadStreamAsync(image.Id, MediaVariantType.Original,
+                new MediaOwnerScope(Guid.NewGuid(), null)));
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
 }

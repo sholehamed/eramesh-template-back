@@ -50,6 +50,12 @@ namespace Modules.System.FileStorage.Infrastructure
                 using var validated = S3MediaObjectStore.FromConfiguration(configuration);
                 services.AddScoped<AvatarPublicationQueue>();
             }
+            if (configuration.GetValue<bool>(GeneralImagePublicationJob.EnabledKey))
+            {
+                using var validated = S3MediaObjectStore.FromConfiguration(configuration);
+                services.AddScoped<GeneralImagePublicationQueue>();
+            }
+            services.AddScoped<GeneralImagePublicationJob>();
             services.AddScoped<AvatarPublicationJob>();
             services.AddScoped<MediaObjectOrphanJob>();
             services.AddHangfireServer();

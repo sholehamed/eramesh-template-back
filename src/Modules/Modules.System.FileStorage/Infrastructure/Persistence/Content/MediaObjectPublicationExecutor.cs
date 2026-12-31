@@ -6,22 +6,30 @@ using Modules.System.FileStorage.Infrastructure.Persistence.Contexts;
 
 namespace Modules.System.FileStorage.Infrastructure.Persistence.Content;
 
-// Internal transition invoked by the opt-in avatar worker only.
-// Dedicated avatars are complete before insertion and cannot be reprocessed by
-// the generic job. General-media publication remains disabled until its
-// processing/retention coordination is reviewed. Never deletes relational Data.
+// Internal scoped transition for dedicated avatars and completed general images.
+// General images may be reprocessed: only exact, current binary IDs can be
+// published, and superseded IDs leave journals for orphan reconciliation.
+// Never deletes relational Data.
 internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObjectStore store)
 {
-    internal async Task<bool> PublishAvatarVariantAsync(Guid mediaId, Guid binaryId, MediaOwnerScope owner,
-        CancellationToken ct = default)
+    internal Task<bool> PublishAvatarVariantAsync(Guid mediaId, Guid binaryId, MediaOwnerScope owner,
+        CancellationToken ct = default) =>
+        PublishImageVariantAsync(mediaId, binaryId, owner, MediaPurpose.ProfileAvatar, ct);
+
+    internal Task<bool> PublishGeneralImageVariantAsync(Guid mediaId, Guid binaryId, MediaOwnerScope owner,
+        CancellationToken ct = default) =>
+        PublishImageVariantAsync(mediaId, binaryId, owner, MediaPurpose.General, ct);
+
+    private async Task<bool> PublishImageVariantAsync(Guid mediaId, Guid binaryId, MediaOwnerScope owner,
+        MediaPurpose purpose, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (mediaId == Guid.Empty || binaryId == Guid.Empty || owner.UserId == Guid.Empty ||
-            owner.TenantId is not Guid tenant || tenant == Guid.Empty)
+            owner.TenantId == Guid.Empty || (purpose == MediaPurpose.ProfileAvatar && owner.TenantId is null))
             return false;
         RequireIndependentContext();
 
-        var rows = EligibleRows(mediaId, binaryId, owner.UserId, tenant);
+        var rows = EligibleRows(mediaId, binaryId, owner, purpose);
         var selected = await ReadAsync(rows, ct);
         if (selected is null)
             return false;
@@ -56,7 +64,7 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
         var intent = await VerifiedIntentAsync(selected, mediaId, binaryId, owner, address, destination!, ct);
 
         RequireIndependentContext();
-        // One conditional statement for the active scoped avatar, exact binary
+        // One conditional statement for the active scoped image, exact binary
         // and matching verified journal. A later terminal release still wins
         // for reads; no remote or relational deletion is attempted here.
         var changed = await rows.Where(b => b.StorageProvider == MediaStorageProvider.Relational &&
@@ -64,7 +72,7 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
             b.VariantType == selected.Variant && b.FileSize == selected.Length &&
             b.ContentSha256 == selected.Hash &&
             db.Set<MediaObjectWriteIntent>().Any(j => j.Id == b.Id &&
-                j.MediaId == mediaId && j.OwnerUserId == owner.UserId && j.OwnerTenantId == tenant &&
+                j.MediaId == mediaId && j.OwnerUserId == owner.UserId && j.OwnerTenantId == owner.TenantId &&
                 j.VariantType == selected.Variant && j.ContentLength == selected.Length &&
                 j.ContentSha256 == selected.Hash && j.StorageLocator == address.Key &&
                 j.DestinationFingerprint == destination && j.CreatedAtUtc == intent.CreatedAtUtc &&
@@ -80,10 +88,11 @@ internal sealed class MediaObjectPublicationExecutor(AppDbContext db, S3MediaObj
         return await IsPublishedAsync(rows, selected, intent, ct);
     }
 
-    private IQueryable<MediaBinary> EligibleRows(Guid mediaId, Guid binaryId, Guid userId, Guid tenant) =>
+    private IQueryable<MediaBinary> EligibleRows(Guid mediaId, Guid binaryId, MediaOwnerScope owner, MediaPurpose purpose) =>
         db.MediaBinaries.AsNoTracking().Where(b => b.Id == binaryId && b.MediaId == mediaId &&
-            b.Media.Purpose == MediaPurpose.ProfileAvatar && b.Media.OwnerKind == MediaOwnerKind.TenantUser &&
-            b.Media.OwnerUserId == userId && b.Media.OwnerTenantId == tenant &&
+            b.Media.Purpose == purpose &&
+            b.Media.OwnerKind == (owner.TenantId == null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser) &&
+            b.Media.OwnerUserId == owner.UserId && b.Media.OwnerTenantId == owner.TenantId &&
             b.Media.MediaType == MediaType.Image && b.Media.ProcessingStatus == MediaProcessingStatus.Ready &&
             b.Media.AvatarReleasedAtUtc == null &&
             !db.MediaBinaries.Any(other => other.MediaId == b.MediaId && other.VariantType == b.VariantType &&
