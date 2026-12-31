@@ -157,7 +157,7 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.Single(await db.UserRoles.IgnoreQueryFilters(["tenant"])
                 .Where(x => x.TenantId == master && x.UserId == admin.Id &&
                     x.RoleId == role.Id).ToListAsync());
-            Assert.Equal(15, await db.Menus.CountAsync(x =>
+            Assert.Equal(16, await db.Menus.CountAsync(x =>
                 x.IsActive && x.Route != null &&
                 x.Route.StartsWith("/system/")));
 
@@ -257,8 +257,8 @@ public sealed class FeatureRegistrySqlServerTests
             var accepted = await registry.ApplyReviewedAsync(preview.Fingerprint);
             Assert.True(accepted.CanApply);
             Assert.Equal(preview.Fingerprint, accepted.Fingerprint);
-            Assert.Equal(15, await db.Resources.CountAsync());
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(16, await db.Resources.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
@@ -268,7 +268,7 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.NotEqual(preview.Fingerprint, stable.Fingerprint);
             var stale = await registry.ApplyReviewedAsync(preview.Fingerprint);
             Assert.NotEqual(preview.Fingerprint, stale.Fingerprint);
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
 
             // A change to an already Present row must invalidate the token,
             // even if the change-state remains Present (no new records).
@@ -280,13 +280,13 @@ public sealed class FeatureRegistrySqlServerTests
             var rejected = await registry.ApplyReviewedAsync(stable.Fingerprint);
             Assert.NotEqual(stable.Fingerprint, rejected.Fingerprint);
             Assert.False((await db.UiResources.SingleAsync(x => x.Id == page.Id)).IsActive);
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
 
             // Repeating the approved no-pending snapshot is idempotent.
             var repeat = await registry.ApplyReviewedAsync(changed.Fingerprint);
             Assert.False(repeat.HasPending);
             Assert.True(repeat.CanApply);
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
         });
     }
 
@@ -303,10 +303,10 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.Empty(await db.UiResources.AsNoTracking().ToListAsync());
 
             await registry.ApplyAsync();
-            Assert.Equal(15, await db.Resources.CountAsync());
-            Assert.Equal(15, await db.Menus.CountAsync());
-            Assert.Equal(97, await db.UiResources.CountAsync());
-            Assert.Equal(97, await db.PermissionUiResources.CountAsync());
+            Assert.Equal(16, await db.Resources.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
+            Assert.Equal(98, await db.UiResources.CountAsync());
+            Assert.Equal(98, await db.PermissionUiResources.CountAsync());
             Assert.Equal(82, FeatureRegistryDefinitions.UiElements.Count);
             foreach (var descriptor in FeatureRegistryDefinitions.UiElements)
             {
@@ -336,8 +336,8 @@ public sealed class FeatureRegistrySqlServerTests
                 x.Id == preservedId);
             Assert.Equal("Operator-owned title", result.Title);
             Assert.False(result.IsActive);
-            Assert.Equal(97, await db.UiResources.CountAsync());
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(98, await db.UiResources.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
         });
     }
 
@@ -352,8 +352,8 @@ public sealed class FeatureRegistrySqlServerTests
                     new DefaultEndpointDataSource([]));
                 Assert.True((await registry.PreviewAsync()).CanApply);
                 await registry.ApplyAsync();
-                Assert.Equal(97, await db.UiResources.CountAsync());
-                Assert.Equal(15, await db.Menus.CountAsync());
+                Assert.Equal(98, await db.UiResources.CountAsync());
+                Assert.Equal(16, await db.Menus.CountAsync());
                 await transaction.RollbackAsync();
             }
 
@@ -403,6 +403,18 @@ public sealed class FeatureRegistrySqlServerTests
             const string traceCode = "CONTROL-TOWER.TRACES.READ";
             Assert.Contains(pageCode, assigned);
             Assert.Contains(traceCode, assigned);
+            const string inboxCode = "CONTACT-INBOX.READ";
+            Assert.Contains(inboxCode, assigned);
+            var inbox = await db.Menus.SingleAsync(x => x.Route == "/system/contact-inbox");
+            Assert.True(inbox.IsActive);
+            Assert.False(inbox.IsHidden);
+            var inboxPermission = await db.Permissions.SingleAsync(x => x.Code == inboxCode && x.IsActive);
+            Assert.Equal(inboxPermission.Id, inbox.PermissionId);
+            var inboxPage = await db.UiResources.SingleAsync(x => x.Key == "system.contact-inbox" && x.IsActive);
+            Assert.True(await db.PermissionUiResources.AnyAsync(x =>
+                x.PermissionId == inboxPermission.Id && x.UiResourceId == inboxPage.Id));
+            Assert.DoesNotContain(inboxCode, await db.RolePermissions.IgnoreQueryFilters(["tenant"])
+                .Where(x => x.TenantId != masterId).Select(x => x.Permission!.Code).ToListAsync());
             var tower = await db.Resources.SingleAsync(x => x.Code == "control-tower");
             Assert.True(tower.IsActive);
             foreach (var code in new[] { pageCode, traceCode })
@@ -429,7 +441,7 @@ public sealed class FeatureRegistrySqlServerTests
                 await db.RolePermissions.IgnoreQueryFilters(["tenant"])
                     .Where(x => x.TenantId != masterId)
                     .Select(x => x.Permission!.Code).ToListAsync());
-            Assert.Equal(15, await db.Menus.CountAsync(x =>
+            Assert.Equal(16, await db.Menus.CountAsync(x =>
                 x.Route != null && x.Route.StartsWith("/system/")));
             Assert.Equal(7, await db.Menus.CountAsync(x =>
                 x.Route != null && x.Route.StartsWith("/dashboard")));
@@ -577,7 +589,7 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.Contains("tenant_navigation_not_ready", assessed.BlockingChecks);
             Assert.Contains("system_endpoints_not_ready", assessed.BlockingChecks);
             Assert.False(assessed.CentralCatalogConsistent);
-            Assert.Equal(15, await db.Menus.CountAsync()); // 15 System-only menus
+            Assert.Equal(16, await db.Menus.CountAsync()); // 16 System-only menus
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
             var again = await CentralAccessReadiness.ReadAsync(db, source);
@@ -661,7 +673,7 @@ public sealed class FeatureRegistrySqlServerTests
             Assert.True(green.SystemEndpoints.Ready);
             Assert.Equal(7, green.TenantNavigation.Observed);
             Assert.Equal(1, green.SystemEndpoints.Observed);
-            Assert.Equal(22, await db.Menus.CountAsync()); // 15 System + 7 Tenant
+            Assert.Equal(23, await db.Menus.CountAsync()); // 16 System + 7 Tenant
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
             Assert.Empty(await db.UserPermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
@@ -1101,7 +1113,7 @@ public sealed class FeatureRegistrySqlServerTests
             var wrongVerb = await SystemEndpointRegistryIntegrity.ReadAsync(db, source);
             Assert.Contains("api_route_or_verb_mismatch",
                 Assert.Single(wrongVerb.Endpoints).Issues);
-            Assert.Equal(15, await db.Menus.CountAsync());
+            Assert.Equal(16, await db.Menus.CountAsync());
             Assert.Empty(await db.RolePermissions.IgnoreQueryFilters(["tenant"]).ToListAsync());
 
             var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();

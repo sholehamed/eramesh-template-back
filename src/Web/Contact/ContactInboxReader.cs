@@ -3,16 +3,11 @@ using System.Data.Common;
 using Infrastructure.Shared.Observability;
 using Infrastructure.Shared.Persistence;
 
+using Modules.System.Identity.Application.Abstractions;
+
 namespace Server.Contact;
 
-public sealed record ContactCursor(DateTime ReceivedUtc, Guid Id);
-public sealed record ContactSummary(Guid Id, DateTime ReceivedUtc, string SenderName);
-public sealed record ContactPage(IReadOnlyList<ContactSummary> Items, ContactCursor? Next);
-public sealed record ContactDetails(Guid Id, DateTime ReceivedUtc, string SenderName,
-    string? Email, string? Phone, string Message);
-
-/// <summary>Platform storage only. Not registered as an HTTP endpoint.</summary>
-public sealed class ContactInboxReader(DatabaseConfiguration database)
+public sealed class ContactInboxReader(DatabaseConfiguration database) : IContactInboxReader
 {
     private string Table => database.Provider switch
     {

@@ -681,3 +681,9 @@ CONTACT.03 · OPEN. POST /api/public/contact, JSON contactName/contactPhone/cont
 ## CONTACT.04 — Inbox read storage (OPEN)
 
 Internal only. Bounded descending cursor reads and separate message detail for the installation-level inbox. No endpoint, DI exposure, seed, schema or UI change. Inspected system.routes.ts and the public submission form. Next: register system-only read permission and menu, enforce live platform scope on every list/detail request, add the guarded grid, test tenant denial. Keep public intake disabled. Both provider tests extended; CI pending.
+
+## CONTACT.05 — System inbox (OPEN)
+
+CONTACT.05 • System contact inbox. Deploy backend after CONTACT.02 migration, then UI. Apply reviewed Feature Registry changes and grant CONTACT-INBOX.READ explicitly for existing SuperAdmins. Keep public submissions disabled pending real-domain tests and privacy review. Separate summary/detail, 25 records per page, no implicit grants. Negative scope and cursor tests added. CI, browser and live permission acceptance pending.
+
+GET /api/system/ContactInbox/messages with optional beforeUtc and beforeId, GET /api/system/ContactInbox/messages/{id}. UI /system/contact-inbox. Roll back UI before API and preserve stored messages.
