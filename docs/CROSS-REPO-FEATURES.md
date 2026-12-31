@@ -677,3 +677,7 @@ Internal storage only. The deployment runner applies the provider-specific V1 sc
 ## CONTACT.03 — Gated contact submission (OPEN)
 
 CONTACT.03 · OPEN. POST /api/public/contact, JSON contactName/contactPhone/contactEmail/contactMessage, 204 only on persistence. Backend first after Migrator, then frontend. Keep Contact:Enabled off (default) and the component unmounted until system inbox, trusted proxy checks, telemetry/privacy review and browser acceptance. Per-process limit 3 per client IP per 10 minutes, 16 KiB body. No automatic retries. Local SDK absent. Tests added for CI.
+
+## CONTACT.04 — Inbox read storage (OPEN)
+
+Internal only. Bounded descending cursor reads and separate message detail for the installation-level inbox. No endpoint, DI exposure, seed, schema or UI change. Inspected system.routes.ts and the public submission form. Next: register system-only read permission and menu, enforce live platform scope on every list/detail request, add the guarded grid, test tenant denial. Keep public intake disabled. Both provider tests extended; CI pending.
