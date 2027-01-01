@@ -104,6 +104,58 @@ public sealed class FoundationIdentityBffTwoHostTests
         Assert.Equal(HttpStatusCode.Forbidden, wrongHost.StatusCode);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Real_openiddict_second_login_rotates_existing_bff_cookie(bool tenant)
+    {
+        await using var h = await Harness.StartAsync(withLiveWebValidator: true,
+            dynamicTenantCallback: tenant);
+        var host = tenant ? Harness.TenantHost : Harness.SystemHost;
+        var identityCookie = await h.IdentitySignInAsync(tenant);
+
+        async Task<string> SignIn(string? previousCookie)
+        {
+            var challenge = await h.BeginBffAsync(host);
+            using var authorization = await h.AuthorizeAsync(challenge.Authorize, identityCookie);
+            Assert.Equal(HttpStatusCode.Redirect, authorization.StatusCode);
+            Assert.Contains("code=", authorization.Headers.Location!.Query);
+            var browserCookies = previousCookie is null
+                ? challenge.BrowserCookies
+                : challenge.BrowserCookies + "; " + previousCookie;
+            using var callback = await h.CallbackAsync(authorization.Headers.Location!, browserCookies);
+            Assert.True(callback.StatusCode == HttpStatusCode.Redirect,
+                "Reauthentication failed: " + (int)callback.StatusCode + " " +
+                await callback.Content.ReadAsStringAsync());
+            Assert.Equal("/dashboard", callback.Headers.Location?.OriginalString);
+            // Sign-out can emit a deletion header before the new cookie.
+            return Assert.Single(GetCookies(callback), x =>
+                x.StartsWith(BffDefaults.CookieName + "=", StringComparison.Ordinal) &&
+                !x.StartsWith(BffDefaults.CookieName + "=;", StringComparison.Ordinal)).Split(';')[0];
+        }
+
+        var first = await SignIn(null);
+        using var valid = await h.ReadSessionAsync(host, first);
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+        // A separate browser session is not revoked by a new login on this browser.
+        var other = await SignIn(null);
+        var second = await SignIn(first);
+        Assert.NotEqual(first, second);
+        using var previous = await h.ReadSessionAsync(host, first);
+        Assert.Equal(HttpStatusCode.Unauthorized, previous.StatusCode);
+        using var current = await h.ReadSessionAsync(host, second);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        using var unaffected = await h.ReadSessionAsync(host, other);
+        Assert.Equal(HttpStatusCode.OK, unaffected.StatusCode);
+
+        // A revoked/stale cookie is also safe to present on a later login.
+        var third = await SignIn(first);
+        using var fresh = await h.ReadSessionAsync(host, third);
+        Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
+        using var replay = await h.ReadSessionAsync(host, first);
+        Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
+    }
+
     [Fact]
     public async Task Dynamic_callback_denies_unknown_inactive_and_mismatched_tenants()
     {
