@@ -41,10 +41,20 @@ public sealed class SystemPlanCatalogAdminService(
         string Kind, string ValueKind, string MergePolicy, string? Unit);
     public sealed record NewPlan(string Code, string Name, string? Description,
         Guid? ParentPlanVersionId, string DisplayTitle, string? DisplaySubtitle);
-    // Offer metadata is returned for operator review; amount editing retains existing
-    // activation/sale window and does not accept metadata changes via DraftInput.
+    // Older amount-only editors retain existing metadata. Changing or clearing
+    // the sale window is an explicit opt-in on each offer of a draft.
     public sealed record PriceInput(string BillingCycle, string Currency, decimal Amount,
-        bool IsActive = true, DateTime? SaleStartsAtUtc = null, DateTime? SaleEndsAtUtc = null);
+        bool IsActive = true, DateTime? SaleStartsAtUtc = null, DateTime? SaleEndsAtUtc = null,
+        bool UpdateOfferMetadata = false);
+
+    // SQL Server datetime2 does not preserve DateTime.Kind; these columns store UTC.
+    private static DateTime? AsUtc(DateTime? value) =>
+        value is { } date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : null;
+
+    private static bool ValidSaleWindow(DateTime? start, DateTime? end) =>
+        (start is null || start.Value.Kind == DateTimeKind.Utc) &&
+        (end is null || end.Value.Kind == DateTimeKind.Utc) &&
+        (start is null || end is null || start < end);
     public sealed record CapabilityInput(string Code, bool? BooleanValue,
         long? IntegerValue, bool IsUnlimited, string[]? Modes);
     public sealed record DisplayInput(string Kind, string? Code, string Title,
@@ -134,7 +144,7 @@ public sealed class SystemPlanCatalogAdminService(
                 version.BadgeText, version.IsRecommended, version.DisplayOrder,
                 modules.Select(x => x.Code).Order(StringComparer.Ordinal).ToArray(),
                 offers.Select(x => new PriceInput(
-                    x.BillingCycle, x.Currency, x.Amount, x.IsActive, x.SaleStartsAtUtc, x.SaleEndsAtUtc)).ToArray(),
+                    x.BillingCycle, x.Currency, x.Amount, x.IsActive, AsUtc(x.SaleStartsAtUtc), AsUtc(x.SaleEndsAtUtc))).ToArray(),
                 caps.Select(x =>
                 {
                     var def = defs.Single(d => d.Id == x.CapabilityDefinitionId);
@@ -444,8 +454,10 @@ public sealed class SystemPlanCatalogAdminService(
                 return new CatalogPlanPriceOffer
                 {
                     PlanVersionId = versionId, BillingCycle = x.BillingCycle,
-                    Currency = x.Currency, Amount = x.Amount, IsActive = prior?.IsActive ?? true,
-                    SaleStartsAtUtc = prior?.SaleStartsAtUtc, SaleEndsAtUtc = prior?.SaleEndsAtUtc
+                    Currency = x.Currency, Amount = x.Amount,
+                    IsActive = x.UpdateOfferMetadata ? x.IsActive : prior?.IsActive ?? true,
+                    SaleStartsAtUtc = x.UpdateOfferMetadata ? x.SaleStartsAtUtc : prior?.SaleStartsAtUtc,
+                    SaleEndsAtUtc = x.UpdateOfferMetadata ? x.SaleEndsAtUtc : prior?.SaleEndsAtUtc
                 };
             }));
             db.CatalogPlanVersionCapabilityValues.AddRange(input.Capabilities.Select(x =>
@@ -716,6 +728,8 @@ public sealed class SystemPlanCatalogAdminService(
             input.Prices.Select(x => x.BillingCycle + "/" + x.Currency)
                 .Distinct(StringComparer.Ordinal).Count() != input.Prices.Length)
             return "invalid_prices";
+        if (input.Prices.Any(x => x.UpdateOfferMetadata && !ValidSaleWindow(x.SaleStartsAtUtc, x.SaleEndsAtUtc)))
+            return "invalid_offer_window";
         if (input.DisplayItems.Any(x =>
                 x.Kind is not ("Module" or "Capability" or "Benefit") ||
                 !ValidText(x.Title, 200) || !OptionalText(x.Description, 1000) ||
