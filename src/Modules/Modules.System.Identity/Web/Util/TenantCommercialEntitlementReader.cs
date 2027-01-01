@@ -14,6 +14,9 @@ public sealed record TenantCommercialEntitlementSnapshot(
 {
     // Presentation metadata only; never evidence of commercial entitlement.
     public string? PlanTitle { get; init; }
+    // Owner-only signup intent; not a price quote or settlement evidence.
+    public string? RequestedPlanKey { get; init; }
+    public string? RequestedBillingCycle { get; init; }
 }
 
 /// <summary>
