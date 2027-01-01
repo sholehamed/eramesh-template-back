@@ -253,6 +253,67 @@ public sealed partial class ProviderContractTests
             Assert.Equal("duplicate_plan_code", (await admin.CreateAsync(
                 new("starter", "Duplicate", null, null, "Duplicate", null), default)).Code);
 
+            // The new draft can explicitly schedule or disable either offer.
+            var revisionId = newDraft.Id!.Value;
+            var starts = DateTime.UtcNow.Date.AddDays(2);
+            var ends = starts.AddDays(2);
+            var scheduled = edited!.Content with
+            {
+                Prices = [new("monthly", "IRR", 400000m, false, starts, ends, true),
+                          new("yearly", "IRR", 4000000m, true, starts, ends, true)],
+                ExpectedFingerprint = edited.Fingerprint
+            };
+            var badWindow = scheduled with
+            {
+                Prices = [new("yearly", "IRR", 4000000m, true, ends, starts, true)]
+            };
+            Assert.Equal("invalid_offer_window", (await admin.ReplaceDraftAsync(revisionId, badWindow, default)).Code);
+            var ambiguousWindow = scheduled with
+            {
+                Prices = [new("yearly", "IRR", 4000000m, true,
+                    DateTime.SpecifyKind(starts, DateTimeKind.Unspecified), ends, true)]
+            };
+            Assert.Equal("invalid_offer_window", (await admin.ReplaceDraftAsync(revisionId, ambiguousWindow, default)).Code);
+            Assert.True((await admin.ReplaceDraftAsync(revisionId, scheduled, default)).Ok);
+            var scheduledDraft = (await admin.ReadDraftAsync(revisionId, default))!;
+            var monthly = scheduledDraft.Content.Prices!.Single(x => x.BillingCycle == "monthly");
+            Assert.False(monthly.IsActive);
+            Assert.Equal(starts, monthly.SaleStartsAtUtc);
+            Assert.Equal(DateTimeKind.Utc, monthly.SaleStartsAtUtc!.Value.Kind);
+            Assert.Equal(ends, monthly.SaleEndsAtUtc);
+
+            // Older clients omit metadata: changing only amount preserves it.
+            var amountOnly = scheduledDraft.Content with
+            {
+                Prices = [new("monthly", "IRR", 450000m), new("yearly", "IRR", 4000000m)],
+                ExpectedFingerprint = scheduledDraft.Fingerprint
+            };
+            Assert.True((await admin.ReplaceDraftAsync(revisionId, amountOnly, default)).Ok);
+            var retained = (await admin.ReadDraftAsync(revisionId, default))!;
+            var retainedMonthly = retained.Content.Prices!.Single(x => x.BillingCycle == "monthly");
+            Assert.False(retainedMonthly.IsActive);
+            Assert.Equal(starts, retainedMonthly.SaleStartsAtUtc);
+            Assert.Equal(ends, retainedMonthly.SaleEndsAtUtc);
+            var cleared = retained.Content with
+            {
+                Prices = [new("monthly", "IRR", 450000m, false, null, null, true),
+                          new("yearly", "IRR", 4000000m, true, starts, ends, true)],
+                ExpectedFingerprint = retained.Fingerprint
+            };
+            Assert.True((await admin.ReplaceDraftAsync(revisionId, cleared, default)).Ok);
+            var clearedDraft = (await admin.ReadDraftAsync(revisionId, default))!;
+            Assert.Null(clearedDraft.Content.Prices!.Single(x => x.BillingCycle == "monthly").SaleStartsAtUtc);
+            Assert.Null(clearedDraft.Content.Prices!.Single(x => x.BillingCycle == "monthly").SaleEndsAtUtc);
+            var scheduledPreview = await admin.PreviewAsync(revisionId, default);
+            Assert.True(scheduledPreview.CanPublish, string.Join(",", scheduledPreview.Issues));
+            Assert.True((await admin.PublishAsync(revisionId, scheduledPreview.Fingerprint, default)).Ok);
+            async Task<IReadOnlyList<PublicPlans.PublicPlanCard>> CardsAt(DateTime at) =>
+                await PublicPlans.ReadCardsAsync(db, approved, [], at,
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            Assert.Empty(await CardsAt(starts.AddSeconds(-1)));
+            Assert.Equal("yearly", Assert.Single(Assert.Single(await CardsAt(starts)).Prices).BillingCycle);
+            Assert.Empty(await CardsAt(ends));
+
             // Independent connections race for the same catalog code.
             async Task<bool> RaceCreate()
             {
