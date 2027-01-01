@@ -67,7 +67,12 @@ public sealed class DefaultSeedDataTests
             x => x.Route == "/system/feature-registry" &&
                  x.ReadPermission == "FEATURE-REGISTRY.READ");
 
-        Assert.Equal(25, TenantWorkspacePermissionCatalog.Definitions.Count);
+        Assert.Equal(26, TenantWorkspacePermissionCatalog.Definitions.Count);
+        var website = Assert.Single(TenantWorkspacePermissionCatalog.Definitions,
+            x => x.Key == TenantWorkspacePermissionCatalog.WebsiteManage);
+        Assert.Equal("ACTION", website.Kind);
+        Assert.Equal("/dashboard/business", website.Route);
+        Assert.Equal("tenant.workspace.website.manage", website.UiKey);
         var cancel = Assert.Single(TenantWorkspacePermissionCatalog.Definitions,
             x => x.Key == "TENANT.SUBSCRIPTION.CANCEL");
         Assert.Equal("ACTION", cancel.Kind);

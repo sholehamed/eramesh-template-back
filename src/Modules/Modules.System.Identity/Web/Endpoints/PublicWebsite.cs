@@ -3,13 +3,14 @@ using Microsoft.EntityFrameworkCore;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Web.Shared.Util;
+using Modules.System.Identity.Web.Util;
 
 namespace Modules.System.Identity.Web.Endpoints;
 
 /// <summary>Host-bound public website discovery. This does not publish private workspace data.</summary>
 public static class PublicWebsite
 {
-    public sealed record WebsiteState(string State);
+    public sealed record WebsiteState(string State, WebsiteContent? Content = null);
 
     public static void Map(WebApplication app, string backendPrefix)
     {
@@ -39,10 +40,11 @@ public static class PublicWebsite
             return Results.NotFound(new WebsiteState("not_found"));
 
         var master = DefaultSeedData.MasterTenantId;
-        var exists = await db.Tenants.AsNoTracking().AnyAsync(
-            t => t.Slug == slug && t.IsActive && t.Id != master, ct);
-        return exists
-            ? Results.Ok(new WebsiteState("unpublished"))
-            : Results.NotFound(new WebsiteState("not_found"));
+        var website = await db.Tenants.AsNoTracking()
+            .Where(t => t.Slug == slug && t.IsActive && t.Id != master)
+            .Select(t => new { t.PublicWebsitePublished }).SingleOrDefaultAsync(ct);
+        if (website is null) return Results.NotFound(new WebsiteState("not_found"));
+        var published = WebsiteContent.Read(website.PublicWebsitePublished);
+        return Results.Ok(published is null ? new WebsiteState("unpublished") : new WebsiteState("published", published));
     }
 }

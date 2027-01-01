@@ -11,6 +11,9 @@ namespace Modules.System.Identity.Domain.Entities
         public string? Domain { get; set; }
         public Guid? Favicon { get; set; }
         public Guid? Logo { get; set; }
+        // Explicit website content only; never inferred from private profile fields.
+        public string? PublicWebsiteDraft { get; set; }
+        public string? PublicWebsitePublished { get; set; }
         public bool IsActive { get; set; } = true;
 
         public ICollection<User> Users { get; set; } = [];
