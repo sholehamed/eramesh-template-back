@@ -158,6 +158,7 @@ namespace Server
             MediaObjectOrphanJob.RegisterIfEnabled(app.Services, configuration);
             app.MapBffEndpoints(configuration);
             app.MapProductConfiguration();
+            TenantBrandEndpoints.Map(app);
             MapContactEndpoints(app);
             // Operational probes are deliberately outside the product API/permission
             // registry. Expose only status; use the internal container HTTP port.

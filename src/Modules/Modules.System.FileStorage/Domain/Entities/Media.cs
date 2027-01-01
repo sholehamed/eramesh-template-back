@@ -80,6 +80,21 @@ namespace Modules.System.FileStorage.Domain.Entities
             return media;
         }
 
+        public static Media CreateTenantBrand(Guid id, Guid tenantId, MediaPurpose purpose, byte[] bytes, int width, int height)
+        {
+            if (tenantId == Guid.Empty || purpose is not (MediaPurpose.TenantLogo or MediaPurpose.TenantFavicon))
+                throw new ArgumentException("Invalid tenant brand slot.");
+            var name = purpose == MediaPurpose.TenantLogo ? "logo.webp" : "favicon.webp";
+            var media = Create(id, name, "image/webp", bytes.LongLength, MediaType.Image);
+            media.OwnerKind = MediaOwnerKind.TenantBrand;
+            media.OwnerTenantId = tenantId;
+            media.Purpose = purpose;
+            media.AddBinary(MediaBinary.Create(Guid.NewGuid(), id, MediaVariantType.Optimized,
+                name, "image/webp", ".webp", bytes));
+            media.MarkReady(width, height, null);
+            return media;
+        }
+
         public bool IsOwnedBy(Guid userId, Guid? tenantId) =>
             userId != Guid.Empty && tenantId != Guid.Empty &&
             OwnerKind == (tenantId is null ? MediaOwnerKind.SystemUser : MediaOwnerKind.TenantUser) &&
