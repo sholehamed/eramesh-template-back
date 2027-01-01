@@ -58,6 +58,32 @@ public static class BffSessionContextValidator
         HttpRequest request,
         BffOidcSettings settings,
         out string error)
+        => TryValidateActiveSessionCore(principal, properties, request, settings,
+            properties is not null && properties.Items.TryGetValue(BffDefaults.CallbackUriProperty, out var callback) &&
+            settings.IsRegisteredRedirectUri(callback), out error);
+
+    public static async Task<bool> ValidateActiveSessionAsync(
+        ClaimsPrincipal? principal, AuthenticationProperties? properties, HttpRequest request,
+        BffOidcSettings settings)
+    {
+        if (properties is null ||
+            !properties.Items.TryGetValue(BffDefaults.CallbackUriProperty, out var callback))
+            return false;
+
+        // Reject claim/host mismatch before making a registry read.
+        return TryValidateActiveSessionCore(principal, properties, request, settings, true, out _) &&
+            await BffCallbackAuthorization.IsRegisteredAsync(request.HttpContext, settings, callback);
+    }
+
+    public static async Task<bool> ValidateAsync(
+        ClaimsPrincipal? principal, AuthenticationProperties? properties, HttpRequest request,
+        BffOidcSettings settings, string? returnUri)
+        => Security.BffLocalReturnUrl.TryValidate(returnUri, out _) &&
+           await ValidateActiveSessionAsync(principal, properties, request, settings);
+
+    private static bool TryValidateActiveSessionCore(
+        ClaimsPrincipal? principal, AuthenticationProperties? properties, HttpRequest request,
+        BffOidcSettings settings, bool callbackRegistered, out string error)
     {
         error = "The BFF session does not match the request host or account.";
 
@@ -67,7 +93,7 @@ public static class BffSessionContextValidator
             !properties.Items.TryGetValue(BffDefaults.LoginContextProperty, out var expectedContext) ||
             expectedContext is not ("system" or "tenant") ||
             !properties.Items.TryGetValue(BffDefaults.CallbackUriProperty, out var expectedCallback) ||
-            !settings.IsRegisteredRedirectUri(expectedCallback) ||
+            !callbackRegistered ||
             !BffHostContextResolver.TryResolve(request.Host.Host, settings, out var currentHost))
         {
             return false;

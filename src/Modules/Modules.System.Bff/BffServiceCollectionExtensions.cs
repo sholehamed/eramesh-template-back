@@ -123,7 +123,7 @@ public static class BffServiceCollectionExtensions
 
                 options.Events = new OpenIdConnectEvents
                 {
-                    OnRedirectToIdentityProvider = context =>
+                    OnRedirectToIdentityProvider = async context =>
                     {
                         context.HttpContext.Response.Headers.CacheControl = "no-store";
 
@@ -131,11 +131,14 @@ public static class BffServiceCollectionExtensions
                             !context.Properties.Items.TryGetValue(
                                 BffDefaults.LoginContextProperty, out var loginContext) ||
                             loginContext is not ("system" or "tenant") ||
-                            !settings.IsRegisteredRedirectUri(context.ProtocolMessage.RedirectUri))
+                            !context.Properties.Items.TryGetValue(BffDefaults.CallbackUriProperty, out var expectedCallback) ||
+                            !string.Equals(expectedCallback, context.ProtocolMessage.RedirectUri, StringComparison.Ordinal) ||
+                            !await BffCallbackAuthorization.IsRegisteredAsync(
+                                context.HttpContext, settings, context.ProtocolMessage.RedirectUri))
                         {
                             context.HandleResponse();
                             context.HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
-                            return Task.CompletedTask;
+                            return;
                         }
 
                         context.ProtocolMessage.SetParameter("login_context", loginContext);
@@ -146,7 +149,7 @@ public static class BffServiceCollectionExtensions
                             context.ProtocolMessage.SetParameter("tenant", tenant);
                         }
 
-                        return Task.CompletedTask;
+                        return;
                     },
                     OnTokenValidated = context =>
                     {
@@ -171,13 +174,9 @@ public static class BffServiceCollectionExtensions
                     {
                         context.HttpContext.Response.Headers.CacheControl = "no-store";
 
-                        if (!BffSessionContextValidator.TryValidate(
-                                context.Principal,
-                                context.Properties,
-                                context.HttpContext.Request,
-                                settings,
-                                context.ReturnUri,
-                                out _))
+                        if (!await BffSessionContextValidator.ValidateAsync(
+                                context.Principal, context.Properties, context.HttpContext.Request,
+                                settings, context.ReturnUri))
                         {
                             // RemoteAuthenticationHandler only checks Handled/Skipped
                             // at TicketReceived; Fail() does not stop SignInAsync here.
