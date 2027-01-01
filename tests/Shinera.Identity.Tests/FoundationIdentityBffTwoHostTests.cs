@@ -28,6 +28,7 @@ using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Web.Endpoints;
 using Modules.System.Identity.Web.Util;
 using OpenIddict.Abstractions;
+using OpenIddict.EntityFrameworkCore.Models;
 using Server.Bff;
 using Xunit;
 
@@ -395,7 +396,7 @@ public sealed class FoundationIdentityBffTwoHostTests
                 {
                     options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>();
                     if (dynamicTenantCallback)
-                        options.ReplaceApplicationManager<TenantBffApplicationManager>();
+                        options.ReplaceApplicationManager<OpenIddictEntityFrameworkCoreApplication, TenantBffApplicationManager>();
                 })
                 .AddServer(options =>
                 {

@@ -10,6 +10,7 @@ using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Web.Util;
+using OpenIddict.EntityFrameworkCore.Models;
 
 namespace Modules.System.Identity;
 
@@ -35,7 +36,7 @@ public static class IdentitySeedRegistration
         {
             options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>();
             if (configuration.GetValue<bool>("Identity:Bff:Enabled"))
-                options.ReplaceApplicationManager<TenantBffApplicationManager>();
+                options.ReplaceApplicationManager<OpenIddictEntityFrameworkCoreApplication, TenantBffApplicationManager>();
         });
         services.AddScoped<DefaultIdentitySeedContributor>();
         services.AddScoped<ISeedContributor>(sp => sp.GetRequiredService<DefaultIdentitySeedContributor>());
