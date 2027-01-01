@@ -149,8 +149,8 @@ public static class BffSessionLifecycleEndpoints
         if (!auth.Succeeded || auth.Principal is null)
             return Results.Unauthorized();
 
-        if (!BffSessionContextValidator.TryValidateActiveSession(
-                auth.Principal, auth.Properties, context.Request, settings, out _))
+        if (!await BffSessionContextValidator.ValidateActiveSessionAsync(
+                auth.Principal, auth.Properties, context.Request, settings))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

@@ -40,7 +40,7 @@ public static partial class PublicSignup
 
     private static readonly HashSet<string> ReservedSlugs = new(StringComparer.OrdinalIgnoreCase)
     {
-        "admin", "api", "app", "auth", "blog", "cdn", "help", "mail", "public",
+        "admin", "api", "app", "auth", "blog", "cdn", "help", "identity", "mail", "public",
         "root", "signup", "status", "support", "system", "www", "shinera"
     };
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]

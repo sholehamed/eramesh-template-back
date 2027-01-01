@@ -9,6 +9,7 @@ using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
+using Modules.System.Identity.Web.Util;
 
 namespace Modules.System.Identity;
 
@@ -29,8 +30,13 @@ public static class IdentitySeedRegistration
         }, postgreSqlMigrationsAssembly);
         services.AddScoped<IIdentityDbContext>(sp => sp.GetRequiredService<IdentityDbContext>());
         services.AddCustomCqrs<AppMappingProfile>(typeof(IdentityDbContext).Assembly);
+        services.AddScoped<TenantBffCallbackCatalog>();
         services.AddOpenIddict().AddCore(options =>
-            options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>());
+        {
+            options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>();
+            if (configuration.GetValue<bool>("Identity:Bff:Enabled"))
+                options.ReplaceApplicationManager<TenantBffApplicationManager>();
+        });
         services.AddScoped<DefaultIdentitySeedContributor>();
         services.AddScoped<ISeedContributor>(sp => sp.GetRequiredService<DefaultIdentitySeedContributor>());
         return services;

@@ -43,12 +43,13 @@ namespace Shinera.Identity.Tests;
 public sealed class FoundationIdentityBffTwoHostTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
     public async Task Real_openiddict_code_flow_creates_only_host_bound_opaque_bff_cookie(
-        bool tenant)
+        bool tenant, bool dynamicTenantCallback)
     {
-        await using var h = await Harness.StartAsync();
+        await using var h = await Harness.StartAsync(dynamicTenantCallback: dynamicTenantCallback);
         var host = tenant ? Harness.TenantHost : Harness.SystemHost;
         var cookie = await h.IdentitySignInAsync(tenant);
         var challenge = await h.BeginBffAsync(host);
@@ -100,6 +101,38 @@ public sealed class FoundationIdentityBffTwoHostTests
         using var wrongHost = await h.ReadSessionAsync(
             tenant ? Harness.SystemHost : Harness.TenantHost, cookiePair);
         Assert.Equal(HttpStatusCode.Forbidden, wrongHost.StatusCode);
+    }
+
+    [Fact]
+    public async Task Dynamic_callback_denies_unknown_inactive_and_mismatched_tenants()
+    {
+        await using var h = await Harness.StartAsync(dynamicTenantCallback: true);
+        using var unknown = await h.SendBffAsync("unknown.shinera.localhost",
+            "/bff/auth/login?returnUrl=%2Fdashboard", HttpMethod.Get, "");
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+        Assert.Contains("unregistered_bff_callback", await unknown.Content.ReadAsStringAsync());
+
+        var cookie = await h.IdentitySignInAsync(true);
+        var challenge = await h.BeginBffAsync(Harness.TenantHost);
+        var parameters = QueryHelpers.ParseQuery(challenge.Authorize.Query)
+            .ToDictionary(x => x.Key, x => (string?)x.Value.ToString());
+        parameters["tenant"] = "tenant-b";
+        var wrongTenant = new Uri(QueryHelpers.AddQueryString(
+            challenge.Authorize.GetLeftPart(UriPartial.Path), parameters));
+        using var denied = await h.AuthorizeAsync(wrongTenant, cookie);
+        Assert.DoesNotContain("code=", denied.Headers.Location?.Query ?? "");
+        Assert.Contains("access_denied", denied.Headers.Location?.Query ?? "");
+
+        await h.DeactivateTenantAsync();
+        using var inactive = await h.SendBffAsync(Harness.TenantHost,
+            "/bff/auth/login?returnUrl=%2Fdashboard", HttpMethod.Get, "");
+        Assert.Equal(HttpStatusCode.BadRequest, inactive.StatusCode);
+        Assert.Contains("unregistered_bff_callback", await inactive.Content.ReadAsStringAsync());
+
+        // A previously issued authorization URL cannot bypass the live check.
+        using var oldAuthorization = await h.AuthorizeAsync(challenge.Authorize, cookie);
+        Assert.DoesNotContain("code=", oldAuthorization.Headers.Location?.Query ?? "");
+        Assert.False(oldAuthorization.Headers.Location?.Host == Harness.TenantHost);
     }
 
     [Theory]
@@ -316,7 +349,7 @@ public sealed class FoundationIdentityBffTwoHostTests
             _identityBackchannel = identityBackchannel;
         }
 
-        public static async Task<Harness> StartAsync(bool withLiveWebValidator = false)
+        public static async Task<Harness> StartAsync(bool withLiveWebValidator = false, bool dynamicTenantCallback = false)
         {
             var identityBuilder = WebApplication.CreateBuilder(
                 new WebApplicationOptions { EnvironmentName = Environments.Development });
@@ -327,11 +360,15 @@ public sealed class FoundationIdentityBffTwoHostTests
                 ["Identity:Bff:Authority"] = "https://" + IdentityHost,
                 ["Identity:Bff:ClientId"] = ClientId,
                 ["Identity:Bff:ClientSecret"] = ClientSecret,
-                ["Identity:Bff:RedirectUris:0"] = "https://" + TenantHost + BffDefaults.CallbackPath,
-                ["Identity:Bff:RedirectUris:1"] = "https://" + SystemHost + BffDefaults.CallbackPath,
+                ["Identity:Bff:RedirectUris:0"] = "https://" + SystemHost + BffDefaults.CallbackPath,
                 ["Identity:LoginUrls:System"] = "/system/auth/login",
                 ["Identity:LoginUrls:Tenant"] = "/auth/login"
             });
+
+            if (dynamicTenantCallback)
+                identityBuilder.Configuration["Tenant:WorkspaceBaseDomain"] = "shinera.localhost";
+            else
+                identityBuilder.Configuration["Identity:Bff:RedirectUris:1"] = "https://" + TenantHost + BffDefaults.CallbackPath;
 
             // A stable unique DB name is required across seeding and HTTP
             // request scopes. Generating it inside AddDbContext's options
@@ -352,9 +389,14 @@ public sealed class FoundationIdentityBffTwoHostTests
             identityBuilder.Services.AddScoped<IIdentitySessionValidator>(sp =>
                 sp.GetRequiredService<IdentitySessionValidator>());
 
+            identityBuilder.Services.AddScoped<TenantBffCallbackCatalog>();
             identityBuilder.Services.AddOpenIddict()
-                .AddCore(options => options.UseEntityFrameworkCore()
-                    .UseDbContext<IdentityDbContext>())
+                .AddCore(options =>
+                {
+                    options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>();
+                    if (dynamicTenantCallback)
+                        options.ReplaceApplicationManager<TenantBffApplicationManager>();
+                })
                 .AddServer(options =>
                 {
                     options.SetIssuer(new Uri("https://" + IdentityHost + "/"));
@@ -476,14 +518,15 @@ public sealed class FoundationIdentityBffTwoHostTests
                 ["Identity:Bff:Authority"] = "https://" + IdentityHost,
                 ["Identity:Bff:ClientId"] = ClientId,
                 ["Identity:Bff:ClientSecret"] = ClientSecret,
-                ["Identity:Bff:RedirectUris:0"] = "https://" + TenantHost + BffDefaults.CallbackPath,
-                ["Identity:Bff:RedirectUris:1"] = "https://" + SystemHost + BffDefaults.CallbackPath,
+                ["Identity:Bff:RedirectUris:0"] = "https://" + SystemHost + BffDefaults.CallbackPath,
                 ["Tenant:WorkspaceBaseDomain"] = "shinera.localhost",
                 ["Identity:Bff:SystemHosts:0"] = SystemHost
             });
+            if (!dynamicTenantCallback)
+                bffBuilder.Configuration["Identity:Bff:RedirectUris:1"] = "https://" + TenantHost + BffDefaults.CallbackPath;
             bffBuilder.Services.AddBffAuthentication(
                 bffBuilder.Configuration, bffBuilder.Environment);
-            if (withLiveWebValidator)
+            if (withLiveWebValidator || dynamicTenantCallback)
             {
                 bffBuilder.Services.AddDbContext<IdentityDbContext>(options =>
                     options.UseInMemoryDatabase(databaseName, databaseRoot).UseOpenIddict());
@@ -591,6 +634,15 @@ public sealed class FoundationIdentityBffTwoHostTests
             if (token is not null)
                 request.Headers.TryAddWithoutValidation("X-XSRF-TOKEN", token);
             return await _bffClient.SendAsync(request);
+        }
+
+        public async Task DeactivateTenantAsync()
+        {
+            using var scope = _identity.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            var tenant = await db.Tenants.SingleAsync(x => x.Slug == "tenant-a");
+            tenant.IsActive = false;
+            await db.SaveChangesAsync();
         }
 
         public async Task RevokeTenantSecurityStampAsync()

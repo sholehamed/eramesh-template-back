@@ -89,6 +89,17 @@ public sealed class Connect : EndpointGroupBase
                 "The client is not an enabled first-party BFF client.");
         }
 
+        // A registered workspace callback represents one specific tenant, not
+        // a generic return target for another tenant or a system account.
+        if (TenantBffCallbackCatalog.TryGetSlug(request.RedirectUri, configuration, out var callbackTenant) &&
+            (requestedContext != "tenant" ||
+             !string.Equals(request.GetParameter("tenant")?.ToString(), callbackTenant, StringComparison.Ordinal)))
+        {
+            return OAuthError(
+                OpenIddictConstants.Errors.AccessDenied,
+                "The requested login context does not match the workspace callback.");
+        }
+
         var consentType = await applicationManager.GetConsentTypeAsync(
             application, cancellationToken);
         if (consentType != OpenIddictConstants.ConsentTypes.Implicit)

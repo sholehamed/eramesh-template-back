@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Modules.System.Identity.Web.Util;
 using Microsoft.Extensions.Options;
 using Modules.System.Bff;
 
@@ -19,6 +21,8 @@ public static class BffIdentitySessionValidationRegistration
     public static IServiceCollection AddBffIdentitySessionValidation(
         this IServiceCollection services)
     {
+        services.TryAddScoped<TenantBffCallbackCatalog>();
+        services.AddScoped<IBffTenantCallbackCatalog, IdentityBffTenantCallbackCatalog>();
         services.AddScoped<IBffSessionAccessValidator,
             IdentityBffSessionAccessValidator>();
 

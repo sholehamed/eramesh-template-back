@@ -31,7 +31,7 @@ public static class BffEndpointRouteBuilderExtensions
         return endpoints;
     }
 
-    private static IResult Login(
+    private static async Task<IResult> Login(
         HttpContext httpContext,
         BffOidcSettings settings)
     {
@@ -69,7 +69,7 @@ public static class BffEndpointRouteBuilderExtensions
             httpContext.Request.PathBase,
             BffDefaults.CallbackPath);
 
-        if (!settings.IsRegisteredRedirectUri(callbackUri))
+        if (!await BffCallbackAuthorization.IsRegisteredAsync(httpContext, settings, callbackUri))
             return Results.BadRequest(new { error = "unregistered_bff_callback" });
 
         var properties = new AuthenticationProperties
@@ -98,12 +98,8 @@ public static class BffEndpointRouteBuilderExtensions
         if (!authentication.Succeeded || authentication.Principal is null)
             return Results.Unauthorized();
 
-        if (!BffSessionContextValidator.TryValidateActiveSession(
-                authentication.Principal,
-                authentication.Properties,
-                httpContext.Request,
-                settings,
-                out _))
+        if (!await BffSessionContextValidator.ValidateActiveSessionAsync(
+                authentication.Principal, authentication.Properties, httpContext.Request, settings))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

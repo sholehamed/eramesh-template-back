@@ -60,9 +60,8 @@ public sealed class BffTenantWorkspaceCookieBridgeMiddleware
             return;
         }
 
-        if (!BffSessionContextValidator.TryValidateActiveSession(
-                authenticated.Principal, authenticated.Properties,
-                context.Request, settings, out _) ||
+        if (!await BffSessionContextValidator.ValidateActiveSessionAsync(
+                authenticated.Principal, authenticated.Properties, context.Request, settings) ||
             authenticated.Principal.FindFirst("account_type")?.Value != "tenant")
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
