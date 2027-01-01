@@ -46,6 +46,9 @@ public static partial class PublicSignup
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex ValidSlug();
 
+    internal static bool IsAllowedWorkspaceSlug(string slug) =>
+        slug.Length is >= 3 and <= 40 && ValidSlug().IsMatch(slug) && !ReservedSlugs.Contains(slug);
+
     private static Task<IResult> Register(
         SignupRequest input,
         IdentityDbContext db,
