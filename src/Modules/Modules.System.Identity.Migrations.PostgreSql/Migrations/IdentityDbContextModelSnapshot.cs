@@ -1845,6 +1845,14 @@ partial class IdentityDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid?>("ParentId")
                     .HasColumnType("uuid");
 
+                b.Property<string>("PublicWebsiteDraft")
+                    .HasMaxLength(4000)
+                    .HasColumnType("character varying(4000)");
+
+                b.Property<string>("PublicWebsitePublished")
+                    .HasMaxLength(4000)
+                    .HasColumnType("character varying(4000)");
+
                 b.Property<uint>("RowVersion")
                     .IsConcurrencyToken()
                     .ValueGeneratedOnAddOrUpdate()

@@ -1777,6 +1777,46 @@ public sealed partial class ProviderContractTests
             setup.UserPermissions.Remove(businessDeny);
             await setup.SaveChangesAsync();
 
+            // Website authoring is separate from the private profile, with a live
+            // registered owner grant, optimistic version and explicit publication.
+            var siteHttp = new DefaultHttpContext();
+            var initialSite = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Read(current, db, siteHttp, default)).Value!;
+            Assert.Null(initialSite.Draft);
+            Assert.Null(initialSite.Published);
+            var siteContent = new WebsiteContent("Public title", "Public description");
+            var draftedSite = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("save", initialSite.Version, siteContent), default)).Value!;
+            Assert.Equal(siteContent, draftedSite.Draft);
+            Assert.Null(draftedSite.Published);
+            Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("publish", initialSite.Version, null), default)).StatusCode);
+            var publishedSite = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("publish", draftedSite.Version, null), default)).Value!;
+            Assert.Equal(siteContent, publishedSite.Published);
+            var nextDraft = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("save", publishedSite.Version, new("Next title", "")), default)).Value!;
+            Assert.Equal(siteContent, nextDraft.Published);
+            var sitePermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.WebsiteManage);
+            var siteDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = sitePermission.Id, IsGranted = false };
+            setup.UserPermissions.Add(siteDeny);
+            await setup.SaveChangesAsync();
+            Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("unpublish", nextDraft.Version, null), default)).StatusCode);
+            setup.UserPermissions.Remove(siteDeny);
+            await setup.SaveChangesAsync();
+            var removedSite = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("unpublish", nextDraft.Version, null), default)).Value!;
+            Assert.Null(removedSite.Published);
+            Assert.Equal("Next title", removedSite.Draft!.Title);
+            Assert.Null((await setup.Tenants.AsNoTracking().SingleAsync(t => t.Id == other.Id)).PublicWebsiteDraft);
+
             setup.Branches.Add(new Branch { TenantId = other.Id, Name = "Foreign main", City = "City", Address = "Address", IsMain = true });
             await setup.SaveChangesAsync();
             var input = new TenantPendingMemberWriter.CreateRequest("invite.staff", "staff@example.test", "Invite", "Staff");

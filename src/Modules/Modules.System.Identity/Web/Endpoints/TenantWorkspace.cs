@@ -70,6 +70,7 @@ public static class TenantWorkspace
         app.MapPost($"/{backendPrefix.Trim('/')}/tenant/workspace/profile/me/password", ChangeMyPassword)
             .RequireAuthorization().RequireRateLimiting("tenant-self-password")
             .Produces(StatusCodes.Status204NoContent).WithTags("Tenant Workspace");
+        TenantWebsiteManagement.Map(app, backendPrefix);
         app.MapGet($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", GetBusinessProfile)
             .RequireAuthorization().Produces<TenantBusinessProfileWriter.Profile>().WithTags("Tenant Workspace");
         app.MapPut($"/{backendPrefix.Trim('/')}/tenant/workspace/business/profile", UpdateBusinessProfile)
@@ -850,6 +851,8 @@ public static class TenantWorkspace
                 allowed = allowed && await TenantMemberProfileWriter.CanUpdateAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.MembersChangeState)
                 allowed = allowed && await TenantMemberStateWriter.CanWriteAsync(current, db, ct);
+            if (definition.Key == TenantWorkspacePermissionCatalog.WebsiteManage)
+                allowed = allowed && await TenantWebsiteManagement.CanWriteAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.BusinessUpdate)
                 allowed = allowed && await TenantBusinessProfileWriter.CanWriteAsync(current, db, ct);
             if (definition.Key == TenantWorkspacePermissionCatalog.BranchesChangeMain)

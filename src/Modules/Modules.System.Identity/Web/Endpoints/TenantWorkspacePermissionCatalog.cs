@@ -9,6 +9,7 @@ public static class TenantWorkspacePermissionCatalog
     public const string SubscriptionRead = "TENANT.SUBSCRIPTION.READ";
     public const string SubscriptionOrder = "TENANT.SUBSCRIPTION.ORDER";
     public const string SubscriptionCancel = "TENANT.SUBSCRIPTION.CANCEL";
+    public const string WebsiteManage = "TENANT.WEBSITE.MANAGE";
     public const string BusinessUpdate = "TENANT.BUSINESS.UPDATE";
     public const string MembersRead = "TENANT.MEMBERS.READ";
     public const string RolesRead = "TENANT.ROLES.READ";
@@ -38,6 +39,7 @@ public static class TenantWorkspacePermissionCatalog
         new(SubscriptionRead, "PAGE", "/dashboard/subscription", "View tenant plan orders", "tenant.workspace.subscription"),
         new(SubscriptionOrder, "ACTION", "/dashboard/subscription", "Create tenant plan order", "tenant.workspace.subscription.order"),
         new(SubscriptionCancel, "ACTION", "/dashboard/subscription", "Cancel unpaid tenant plan order", "tenant.workspace.subscription.cancel"),
+        new(WebsiteManage, "ACTION", "/dashboard/business", "Manage tenant public website", "tenant.workspace.website.manage"),
         new(BusinessUpdate, "ACTION", "/dashboard/business", "Update business contact and display profile", "tenant.workspace.business.update"),
         new(MembersRead, "PAGE", "/dashboard/members", "View tenant members", "tenant.workspace.members"),
         new(RolesRead, "PAGE", "/dashboard/roles", "View tenant roles", "tenant.workspace.roles"),

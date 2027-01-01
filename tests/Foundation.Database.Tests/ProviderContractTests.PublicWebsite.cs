@@ -9,6 +9,7 @@ using Modules.System.Identity.Infrastructure.Persistence.Interceptors;
 using Modules.System.Identity.Migrations.PostgreSql;
 using Modules.System.Identity.Web.Endpoints;
 using Web.Shared.Util;
+using Modules.System.Identity.Web.Util;
 using Xunit;
 
 namespace Foundation.Database.Tests;
@@ -58,6 +59,21 @@ public sealed partial class ProviderContractTests
                 Assert.Equal(new PublicWebsite.WebsiteState(state), ((IValueHttpResult)result).Value);
                 Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
             }
+            var demo = await db.Tenants.SingleAsync(t => t.Slug == "demo-one");
+            demo.PublicWebsiteDraft = new WebsiteContent("Secret draft", "Not public").Serialize();
+            await db.SaveChangesAsync();
+            var request = new DefaultHttpContext();
+            request.Request.Host = new HostString("demo-one.example.test");
+            var draftOnly = await PublicWebsite.Get(request, product, db, default);
+            Assert.Equal(new PublicWebsite.WebsiteState("unpublished"), ((IValueHttpResult)draftOnly).Value);
+            var content = new WebsiteContent("Public title", "Public description");
+            demo.PublicWebsitePublished = content.Serialize();
+            await db.SaveChangesAsync();
+            var published = await PublicWebsite.Get(request, product, db, default);
+            Assert.Equal(new PublicWebsite.WebsiteState("published", content), ((IValueHttpResult)published).Value);
+            demo.IsActive = false;
+            await db.SaveChangesAsync();
+            Assert.Equal(404, ((IStatusCodeHttpResult)await PublicWebsite.Get(request, product, db, default)).StatusCode);
         }
         finally
         {
