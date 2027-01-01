@@ -156,6 +156,32 @@ public sealed partial class ProviderContractTests
             Assert.False((await admin.PublishAsync(
                 draftId, empty.Fingerprint, CancellationToken.None)).Ok);
 
+            foreach (var amount in new[] { -1m, 0m, 1.5m, 1_000_000_000_001m })
+            {
+                var invalid = await admin.ReplaceDraftAsync(draftId, new(
+                    "انفرادی", null, null, false, 0, [],
+                    [new("monthly", "IRR", amount)], [], []),
+                    CancellationToken.None);
+                Assert.False(invalid.Ok);
+                Assert.Equal("invalid_prices", invalid.Code);
+            }
+            Assert.Empty(await db.CatalogPlanPriceOffers.Where(x => x.PlanVersionId == draftId).ToArrayAsync());
+
+            // Legacy drafts may contain zero prices under the existing schema.
+            var legacyOffer = new CatalogPlanPriceOffer
+            {
+                PlanVersionId = draftId, BillingCycle = "monthly", Currency = "IRR", Amount = 0m
+            };
+            db.CatalogPlanPriceOffers.Add(legacyOffer);
+            await db.SaveChangesAsync();
+            var invalidPreview = await admin.PreviewAsync(draftId, CancellationToken.None);
+            Assert.False(invalidPreview.CanPublish);
+            Assert.Contains("invalid_prices", invalidPreview.Issues);
+            Assert.Contains("no_current_valid_price", invalidPreview.Issues);
+            Assert.False((await admin.PublishAsync(draftId, invalidPreview.Fingerprint, CancellationToken.None)).Ok);
+            db.CatalogPlanPriceOffers.Remove(legacyOffer);
+            await db.SaveChangesAsync();
+
             var saved = await admin.ReplaceDraftAsync(draftId, new(
                 "انفرادی", "مناسب شروع", "جدید", true, 1,
                 ["appointments"],
