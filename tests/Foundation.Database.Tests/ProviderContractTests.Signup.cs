@@ -184,6 +184,8 @@ public sealed partial class ProviderContractTests
                 var emptySubscription = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantCommercialEntitlementSnapshot>>(
                     await TenantWorkspace.GetSubscriptionShadow(tenantScope, orderDb, new DefaultHttpContext(), default));
                 Assert.Null(emptySubscription.Value!.PlanTitle);
+                Assert.Equal("signup-test", emptySubscription.Value.RequestedPlanKey);
+                Assert.Equal("monthly", emptySubscription.Value.RequestedBillingCycle);
                 Assert.Equal(200, Status(await TenantWorkspace.GetCurrentSubscriptionUsage(
                     tenantScope, orderDb, new DefaultHttpContext(), default)));
                 // HTTP production manifest still has no product module.
@@ -669,6 +671,8 @@ public sealed partial class ProviderContractTests
                     await TenantWorkspace.GetSubscriptionShadow(paidOwnerScope, paidOwnerDb, paidOwnerHttp, default)).Value!;
                 Assert.Equal(version.Id, paidSnapshot.PlanVersionId);
                 Assert.Equal(version.DisplayTitle, paidSnapshot.PlanTitle);
+                Assert.Null(paidSnapshot.RequestedPlanKey);
+                Assert.Null(paidSnapshot.RequestedBillingCycle);
                 Assert.Equal("no-store", paidOwnerHttp.Response.Headers.CacheControl.ToString());
             }
             Assert.False((await ReadLicense(paymentLoser, now.AddMinutes(1))).HasCommercialEntitlement);

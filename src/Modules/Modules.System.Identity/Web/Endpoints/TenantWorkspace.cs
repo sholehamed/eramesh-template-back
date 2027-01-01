@@ -381,6 +381,19 @@ public static class TenantWorkspace
                 .SingleOrDefaultAsync(ct);
             snapshot = snapshot with { PlanTitle = string.IsNullOrWhiteSpace(title) ? null : title };
         }
+        // Only this owner-only endpoint exposes the original onboarding choice.
+        // Never expose the stored promo code, grant access or create a new order here.
+        if (snapshot.Status == "NotSubscribed" && current.ActiveTenantId is Guid tenantId)
+        {
+            var intent = await db.BusinessProfiles.AsNoTracking()
+                .Where(x => x.TenantId == tenantId)
+                .Select(x => new { x.RequestedPlanKey, x.RequestedBillingCycle })
+                .SingleOrDefaultAsync(ct);
+            if (intent is not null && !string.IsNullOrWhiteSpace(intent.RequestedPlanKey) &&
+                intent.RequestedBillingCycle is "monthly" or "yearly")
+                snapshot = snapshot with { RequestedPlanKey = intent.RequestedPlanKey,
+                    RequestedBillingCycle = intent.RequestedBillingCycle };
+        }
         return Results.Ok(snapshot);
     }
 
