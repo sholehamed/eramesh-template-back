@@ -1,3 +1,10 @@
+using System.Net;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Options;
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
@@ -16,6 +23,75 @@ namespace Foundation.Database.Tests;
 
 public sealed partial class ProviderContractTests
 {
+    private static async Task VerifyExplicitCookieSignInRotationAsync(
+        IBffAtomicTicketStore store, IDataProtectionProvider protection)
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Environments.Development });
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Tenant:WorkspaceBaseDomain"] = "example.test",
+            ["Identity:Bff:Enabled"] = "true",
+            ["Identity:Bff:Authority"] = "https://identity.example.test",
+            ["Identity:Bff:ClientId"] = "foundation-browser-bff",
+            ["Identity:Bff:ClientSecret"] = "test-only-secret-more-than-thirty-two-characters",
+            ["Identity:Bff:RedirectUris:0"] = "https://localhost/signin-oidc"
+        });
+        builder.Services.AddSingleton(protection);
+        builder.Services.AddSingleton<IBffAtomicTicketStore>(store);
+        builder.Services.AddBffAuthentication(builder.Configuration, builder.Environment);
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        var firstSubject = Guid.NewGuid();
+        var secondSubject = Guid.NewGuid();
+        app.MapGet("/__test/issue/{name}", async (HttpContext context, string name) =>
+        {
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim("sub", (name == "first" ? firstSubject : secondSubject).ToString("D"))],
+                BffDefaults.CookieScheme));
+            await context.SignInAsync(BffDefaults.CookieScheme, principal, new AuthenticationProperties());
+            return Results.NoContent();
+        });
+        await app.StartAsync();
+        using var client = new HttpClient(app.GetTestServer().CreateHandler());
+        var format = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(BffDefaults.CookieScheme).TicketDataFormat;
+
+        async Task<(string Cookie, string Key)> Issue(string name, string? oldCookie = null)
+        {
+            using var request = new HttpRequestMessage(System.Net.Http.HttpMethod.Get,
+                "https://localhost/__test/issue/" + name);
+            if (oldCookie is not null)
+                request.Headers.TryAddWithoutValidation("Cookie", oldCookie);
+            using var result = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.NoContent, result.StatusCode);
+            var value = Assert.Single(result.Headers.GetValues("Set-Cookie"), x =>
+                x.StartsWith(BffDefaults.CookieName + "=", StringComparison.Ordinal) &&
+                !x.StartsWith(BffDefaults.CookieName + "=;", StringComparison.Ordinal))
+                .Split(';')[0];
+            var ticket = Assert.IsType<AuthenticationTicket>(format.Unprotect(value[(BffDefaults.CookieName.Length + 1)..]));
+            var key = Assert.Single(ticket.Principal.Claims).Value;
+            return (value, key);
+        }
+
+        var first = await Issue("first");
+        var prior = Assert.IsType<AuthenticationTicket>(await store.RetrieveAsync(first.Key));
+        var second = await Issue("second", first.Cookie);
+        Assert.NotEqual(first.Key, second.Key);
+        Assert.Null(await store.RetrieveAsync(first.Key));
+        // A pre-rotation sliding renewal cannot resurrect the old session.
+        await store.RenewAsync(first.Key, prior);
+        Assert.Null(await store.RetrieveAsync(first.Key));
+        var active = Assert.IsType<AuthenticationTicket>(await store.RetrieveAsync(second.Key));
+        Assert.Equal(secondSubject.ToString("D"), active.Principal.FindFirst("sub")?.Value);
+        Assert.NotEqual(prior.Properties.Items[BffDefaults.BranchPreferenceBindingProperty],
+            active.Properties.Items[BffDefaults.BranchPreferenceBindingProperty]);
+        Assert.Equal(active.Properties.IssuedUtc!.Value.AddHours(24),
+            DateTimeOffset.Parse(active.Properties.Items[".bff.absolute_expires_utc"]!));
+        await store.RemoveAsync(second.Key);
+    }
+
     [Fact]
     public async Task Bff_atomic_storage_rejects_stale_renewal_and_revokes_subject_on_real_provider()
     {
@@ -64,6 +140,7 @@ public sealed partial class ProviderContractTests
             var writer = container.GetRequiredService<IBffAtomicTicketStore>();
             Assert.Same(writer, container.GetRequiredService<IBffAccountSessionRevoker>());
             var reader = NewStore(protection);
+            await VerifyExplicitCookieSignInRotationAsync(writer, protection);
             var subject = Guid.NewGuid();
             AuthenticationTicket Ticket(Guid id, string name, bool withIssue = true) => new(
                 new ClaimsPrincipal(new ClaimsIdentity(

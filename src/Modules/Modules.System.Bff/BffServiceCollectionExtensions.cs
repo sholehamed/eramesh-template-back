@@ -223,6 +223,18 @@ public static class BffServiceCollectionExtensions
             options.SlidingExpiration = true;
             options.ExpireTimeSpan = TimeSpan.FromHours(8);
 
+            // CookieAuthenticationHandler treats explicit sign-in with an existing
+            // session cookie as RenewAsync. A new authenticated ticket intentionally
+            // has no previous absolute deadline or branch binding, so it must not
+            // renew that key (including when switching accounts).
+            // .NET 11 sign-out clears the handler's cached key before it stores
+            // the new ticket. Sliding renewal does not invoke SigningIn.
+            options.Events.OnSigningIn = async context =>
+            {
+                if (context.Request.Cookies.ContainsKey(BffDefaults.CookieName))
+                    await context.HttpContext.SignOutAsync(BffDefaults.CookieScheme);
+            };
+
             options.Events.OnRedirectToLogin = context =>
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
