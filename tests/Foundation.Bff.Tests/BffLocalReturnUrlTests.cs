@@ -8,6 +8,7 @@ public sealed class BffLocalReturnUrlTests
     [Theory]
     [InlineData("/", "/")]
     [InlineData("/dashboard", "/dashboard")]
+    [InlineData("/dashboard/subscription", "/dashboard/subscription")]
     [InlineData("/system/dashboard", "/system/dashboard")]
     [InlineData("/services/11223344-5566-7788-99aa-bbccddeeff00", "/services/11223344-5566-7788-99aa-bbccddeeff00")]
     [InlineData("/dashboard?tab=appointments", "/dashboard?tab=appointments")]

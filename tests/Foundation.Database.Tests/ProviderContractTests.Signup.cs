@@ -136,7 +136,7 @@ public sealed partial class ProviderContractTests
                 .SingleAsync(x => x.TenantId == receipt.TenantId);
             Assert.Equal("signup-test", profile.RequestedPlanKey);
             Assert.Equal("monthly", profile.RequestedBillingCycle);
-            Assert.Equal("promo-test", profile.PromoCode);
+            Assert.Null(profile.PromoCode); // Legacy input must not persist a checkout credential.
             Assert.True(profile.AcceptedTerms && profile.AcceptedPrivacy);
             Assert.True(await setup.TenantClosure.AnyAsync(x => x.AncestorTenantId == receipt.TenantId &&
                 x.DescendantTenantId == receipt.TenantId && x.Depth == 0));

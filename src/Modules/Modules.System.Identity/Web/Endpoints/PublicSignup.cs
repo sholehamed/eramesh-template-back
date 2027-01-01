@@ -128,7 +128,10 @@ public static partial class PublicSignup
             Currency = input.Tenant.Currency!,
             RequestedPlanKey = input.PlanKey!,
             RequestedBillingCycle = input.BillingCycle!,
-            PromoCode = NullIfBlank(input.PromoCode),
+            // Legacy signup clients may still send this field. Discount and
+            // payment codes are verified only against authenticated checkout;
+            // do not retain an unverified code in the business profile.
+            PromoCode = null,
             AcceptedTerms = true,
             AcceptedPrivacy = true,
             AcceptedAtUtc = DateTime.UtcNow
