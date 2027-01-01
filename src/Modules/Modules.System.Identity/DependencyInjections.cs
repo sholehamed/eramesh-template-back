@@ -44,6 +44,14 @@ namespace Modules.System.Identity
                             PermitLimit = 60, Window = TimeSpan.FromMinutes(1),
                             QueueLimit = 0, AutoReplenishment = true
                         }));
+                options.AddPolicy("public-website", context =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 60, Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0, AutoReplenishment = true
+                        }));
                 options.AddPolicy("public-signup", context =>
                     RateLimitPartition.GetFixedWindowLimiter(
                         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -328,6 +336,7 @@ namespace Modules.System.Identity
             var apiPrefix = ApiRoutePrefix.Resolve(configuration);
             PublicSignup.Map(app, apiPrefix);
             PublicPlans.Map(app, apiPrefix);
+            PublicWebsite.Map(app, apiPrefix);
             TenantWorkspace.Map(app, apiPrefix);
             app.MapEndpoints($"{apiPrefix}System");
 
