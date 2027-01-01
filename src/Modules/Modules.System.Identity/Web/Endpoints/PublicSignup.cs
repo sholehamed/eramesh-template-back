@@ -216,7 +216,7 @@ public static partial class PublicSignup
     public static bool IsAdvertisedOffer(IReadOnlyList<PublicPlans.PublicPlanCard> cards,
         string? code, string? cycle) =>
         cards.Any(x => x.Code == code && x.Prices.Any(p =>
-            p.BillingCycle == cycle && p.Currency == "IRR"));
+            p.BillingCycle == cycle && CatalogOfferRules.IsValidPrice(p.BillingCycle, p.Currency, p.Amount)));
 
     private static Dictionary<string, string[]> Validate(SignupRequest r)
     {

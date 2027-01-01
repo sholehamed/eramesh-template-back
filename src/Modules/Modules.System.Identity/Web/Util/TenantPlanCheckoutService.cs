@@ -214,6 +214,8 @@ public sealed class TenantPlanCheckoutService(
             // A zero-price offer is not a verified 100% discount coupon.
             if (price.Amount == 0)
                 return new OrderResult(false, "zero_total_requires_coupon_checkout");
+            if (!CatalogOfferRules.IsValidPrice(price.BillingCycle, price.Currency, price.Amount))
+                return new OrderResult(false, "offer_unavailable");
 
             CatalogDiscountCoupon? coupon = null;
             var discount = 0m;

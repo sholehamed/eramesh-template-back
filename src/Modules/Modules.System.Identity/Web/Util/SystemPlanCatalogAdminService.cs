@@ -594,10 +594,12 @@ public sealed class SystemPlanCatalogAdminService(
 
         var prices = await db.CatalogPlanPriceOffers.AsNoTracking()
             .Where(x => x.PlanVersionId == version.Id).ToArrayAsync(ct);
-        if (prices.Length == 0 || !prices.Any(x => x.IsActive &&
-            x.Amount >= 0 && x.Currency == "IRR" &&
-            x.BillingCycle is "monthly" or "yearly" &&
-            (x.SaleEndsAtUtc is null || x.SaleEndsAtUtc > DateTime.UtcNow)))
+        if (prices.Any(x => !CatalogOfferRules.IsValidPrice(x.BillingCycle, x.Currency, x.Amount)))
+            issues.Add("invalid_prices");
+        var nowUtc = DateTime.UtcNow;
+        if (!prices.Any(x => x.IsActive &&
+            CatalogOfferRules.IsValidPrice(x.BillingCycle, x.Currency, x.Amount) &&
+            (x.SaleEndsAtUtc is null || x.SaleEndsAtUtc > nowUtc)))
             issues.Add("no_current_valid_price");
 
         var display = await db.CatalogPlanDisplayItems.AsNoTracking()
@@ -710,8 +712,7 @@ public sealed class SystemPlanCatalogAdminService(
             input.ModuleCodes.Distinct(StringComparer.Ordinal).Count() !=
                 input.ModuleCodes.Length)
             return "duplicate_or_invalid_modules";
-        if (input.Prices.Any(x => x.Amount < 0 || x.Amount > 1_000_000_000_000m ||
-                x.BillingCycle is not ("monthly" or "yearly") || x.Currency != "IRR") ||
+        if (input.Prices.Any(x => !CatalogOfferRules.IsValidPrice(x.BillingCycle, x.Currency, x.Amount)) ||
             input.Prices.Select(x => x.BillingCycle + "/" + x.Currency)
                 .Distinct(StringComparer.Ordinal).Count() != input.Prices.Length)
             return "invalid_prices";

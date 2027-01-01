@@ -70,14 +70,16 @@ public static class PublicPlans
                     version.Id, resourceContracts, capabilityContracts, nowUtc, ct);
                 // A reviewed base workspace plan needs no commercial modules.
                 // The reader still rejects unknown/undeployed module bindings.
-                if (plan.Prices.Count == 0 || plan.PlanCode.Length > 20)
+                var offers = plan.Prices.Where(x =>
+                    CatalogOfferRules.IsValidPrice(x.BillingCycle, x.Currency, x.Amount)).ToArray();
+                if (offers.Length == 0 || plan.PlanCode.Length > 20)
                     continue;
 
                 cards.Add(new PublicPlanCard(
                     plan.PlanCode, plan.PlanVersionId, plan.DisplayTitle,
                     plan.DisplaySubtitle, plan.BadgeText, plan.IsRecommended,
                     plan.DisplayOrder,
-                    plan.Prices.Select(x => new PublicPrice(
+                    offers.Select(x => new PublicPrice(
                         x.BillingCycle, x.Currency, x.Amount)).ToArray(),
                     plan.DisplayItems.Select(x => new PublicFeature(
                         x.Kind, x.Title, x.Description, x.IsHighlighted)).ToArray()));
