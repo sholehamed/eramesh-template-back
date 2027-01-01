@@ -14,7 +14,13 @@ public static class TenantAvatarUploadReader
 
     // Caller must already hold a trusted admission lease and have verified
     // session/CSRF/live scope. This is not itself an endpoint or authorization.
-    public static async Task<Upload> ReadAsync(HttpRequest request, int maxBytes, CancellationToken ct)
+    public static Task<Upload> ReadAsync(HttpRequest request, int maxBytes, CancellationToken ct)
+        => ReadCoreAsync(request, maxBytes, true, ct);
+
+    public static Task<Upload> ReadRasterBodyAsync(HttpRequest request, int maxBytes, CancellationToken ct)
+        => ReadCoreAsync(request, maxBytes, false, ct);
+
+    private static async Task<Upload> ReadCoreAsync(HttpRequest request, int maxBytes, bool requireAvatarVersion, CancellationToken ct)
     {
         if (maxBytes <= 0 || maxBytes >= int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(maxBytes));
@@ -25,7 +31,7 @@ public static class TenantAvatarUploadReader
             request.Headers.ContainsKey("Content-Encoding"))
             return new(StatusCodes.Status415UnsupportedMediaType);
         var version = ReadVersion(request);
-        if (version is null) return new(StatusCodes.Status400BadRequest);
+        if (requireAvatarVersion && version is null) return new(StatusCodes.Status400BadRequest);
 
         var declared = request.ContentLength;
         if (declared > maxBytes) return new(StatusCodes.Status413PayloadTooLarge);

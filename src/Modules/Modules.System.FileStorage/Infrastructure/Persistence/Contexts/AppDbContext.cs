@@ -32,7 +32,8 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
                 $"({ownerKind} = 0 AND {ownerUser} IS NULL AND {ownerTenant} IS NULL) OR " +
                 $"({ownerKind} = 1 AND {ownerUser} IS NOT NULL AND {ownerUser} <> {empty} AND {ownerTenant} IS NULL) OR " +
                 $"({ownerKind} = 2 AND {ownerUser} IS NOT NULL AND {ownerUser} <> {empty} AND " +
-                $"{ownerTenant} IS NOT NULL AND {ownerTenant} <> {empty})"));
+                $"{ownerTenant} IS NOT NULL AND {ownerTenant} <> {empty}) OR " +
+                $"({ownerKind} = 3 AND {ownerUser} IS NULL AND {ownerTenant} IS NOT NULL AND {ownerTenant} <> {empty})"));
 
             // No filename-based classification. A release marker can exist only on
             // a dedicated tenant-owned, fully processed avatar, never general media.
@@ -44,9 +45,12 @@ namespace Modules.System.FileStorage.Infrastructure.Persistence.Contexts
             var created = Q("CreatedAt");
             modelBuilder.Entity<Media>().ToTable("Media", table => table.HasCheckConstraint(
                 "CK_Media_AvatarPurpose",
-                $"({purpose} = 0 AND {released} IS NULL) OR " +
+                $"({purpose} = 0 AND {ownerKind} <> 3 AND {released} IS NULL) OR " +
                 $"({purpose} = 1 AND {ownerKind} = 2 AND {mediaType} = 1 AND {status} = 2 AND " +
-                $"({released} IS NULL OR {released} >= {created}))"));
+                $"({released} IS NULL OR {released} >= {created})) OR " +
+                $"({purpose} IN (2, 3) AND {ownerKind} = 3 AND {mediaType} = 1 AND {status} = 2 AND {released} IS NULL)"));
+            modelBuilder.Entity<Media>().HasIndex(x => new { x.OwnerTenantId, x.Purpose })
+                .HasDatabaseName("IX_Media_TenantBrandSlot").IsUnique().HasFilter($"{ownerKind} = 3");
 
             // Object-backed reads require a retained relational copy for now.
             // Shape only: the reader additionally requires a verified journal,
