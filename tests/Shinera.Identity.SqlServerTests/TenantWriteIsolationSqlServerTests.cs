@@ -31,7 +31,8 @@ public sealed class TenantWriteIsolationSqlServerTests
             await catalog.ApplyAsync(preview.Fingerprint);
             var codes = TenantWorkspacePermissionCatalog.Definitions
                 .Select(x => x.Key).ToArray();
-            Assert.Equal(25, codes.Length);
+            Assert.Equal(26, codes.Length);
+            Assert.Contains(TenantWorkspacePermissionCatalog.WebsiteManage, codes);
             Assert.Contains(TenantWorkspacePermissionCatalog.SubscriptionCancel, codes);
             Assert.Contains(TenantWorkspacePermissionCatalog.SubscriptionRead, codes);
             Assert.Contains(TenantWorkspacePermissionCatalog.SubscriptionOrder, codes);

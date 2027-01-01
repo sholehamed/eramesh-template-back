@@ -60,13 +60,13 @@ public sealed partial class ProviderContractTests
                 Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
             }
             var demo = await db.Tenants.SingleAsync(t => t.Slug == "demo-one");
-            demo.PublicWebsiteDraft = new WebsiteContent("Secret draft", "Not public").Serialize();
+            demo.PublicWebsiteDraft = new WebsiteContent("Secret draft", "Not public", "Private draft about", "private draft phone").Serialize();
             await db.SaveChangesAsync();
             var request = new DefaultHttpContext();
             request.Request.Host = new HostString("demo-one.example.test");
             var draftOnly = await PublicWebsite.Get(request, product, db, default);
             Assert.Equal(new PublicWebsite.WebsiteState("unpublished"), ((IValueHttpResult)draftOnly).Value);
-            var content = new WebsiteContent("Public title", "Public description");
+            var content = new WebsiteContent("Public title", "Public description", "Public about", "02112345678", "Public address");
             demo.PublicWebsitePublished = content.Serialize();
             await db.SaveChangesAsync();
             var published = await PublicWebsite.Get(request, product, db, default);
