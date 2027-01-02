@@ -30,4 +30,26 @@ public sealed class WebsiteContentTests
         Assert.NotNull(bounded);
         Assert.True(bounded.Serialize().Length <= 4000);
     }
+    [Fact]
+    public void Composition_preserves_order_and_hides_private_fields_on_public_projection()
+    {
+        var draft = WebsiteContent.Validate(new("Title", "Intro", "Hidden about", "02112345678", "Public address", ["contact"]));
+        Assert.NotNull(draft);
+        var saved = WebsiteContent.Read(draft.Serialize());
+        Assert.NotNull(saved);
+        Assert.Equal(new[] { "contact" }, saved.Sections);
+        Assert.Equal("Hidden about", saved.About);
+        Assert.Null(saved.PublicProjection().About);
+        Assert.Equal("02112345678", saved.PublicProjection().ContactPhone);
+        var empty = WebsiteContent.Validate(draft with { Sections = [] });
+        Assert.NotNull(empty);
+        Assert.Empty(empty.Sections!);
+        Assert.Null(empty.PublicProjection().ContactPhone);
+        Assert.Null(empty.PublicProjection().ContactAddress);
+        Assert.Null(WebsiteContent.Validate(draft with { Sections = ["about", "about"] }));
+        Assert.Null(WebsiteContent.Validate(draft with { Sections = ["booking"] }));
+        Assert.Null(WebsiteContent.Validate(draft with { Sections = ["hero"] }));
+        var reordered = WebsiteContent.Read((draft with { Sections = ["contact", "about"] }).Serialize());
+        Assert.Equal(new[] { "contact", "about" }, reordered!.Sections);
+    }
 }

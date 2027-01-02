@@ -139,6 +139,15 @@ public sealed partial class ProviderContractTests
             await db.SaveChangesAsync();
             var published = await PublicWebsite.Get(request, product, db, default);
             Assert.Equal(new PublicWebsite.WebsiteState("published", content), ((IValueHttpResult)published).Value);
+            demo.PublicWebsitePublished = (content with { Sections = ["about"] }).Serialize();
+            await db.SaveChangesAsync();
+            var filtered = await PublicWebsite.Get(request, product, db, default);
+            var publicContent = Assert.IsType<PublicWebsite.WebsiteState>(((IValueHttpResult)filtered).Value).Content!;
+            Assert.Equal(new[] { "about" }, publicContent.Sections);
+            Assert.Equal("Public about", publicContent.About);
+            Assert.Null(publicContent.ContactPhone);
+            Assert.Null(publicContent.ContactAddress);
+            Assert.Equal("02112345678", WebsiteContent.Read(demo.PublicWebsitePublished)!.ContactPhone);
             demo.IsActive = false;
             await db.SaveChangesAsync();
             Assert.Equal(404, ((IStatusCodeHttpResult)await PublicWebsite.Get(request, product, db, default)).StatusCode);

@@ -1801,6 +1801,17 @@ public sealed partial class ProviderContractTests
                 await TenantWebsiteManagement.Update(current, db, siteHttp,
                     new("save", publishedSite.Version, new("Next title", "")), default)).Value!;
             Assert.Equal(siteContent, nextDraft.Published);
+            var composition = new WebsiteContent("Next title", "", "Private about", "02112345678", null, ["contact"]);
+            nextDraft = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("save", nextDraft.Version, composition), default)).Value!;
+            Assert.Equal(new[] { "contact" }, nextDraft.Draft!.Sections);
+            // An older editor omits the section selection; never restore visibility silently.
+            nextDraft = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.Ok<TenantWebsiteManagement.Editor>>(
+                await TenantWebsiteManagement.Update(current, db, siteHttp,
+                    new("save", nextDraft.Version, composition with { Sections = null }), default)).Value!;
+            Assert.Equal(new[] { "contact" }, nextDraft.Draft!.Sections);
+            Assert.Equal(siteContent, nextDraft.Published);
             var sitePermission = await setup.Permissions.SingleAsync(p => p.Code == TenantWorkspacePermissionCatalog.WebsiteManage);
             var siteDeny = new UserPermission { TenantId = own.Id, UserId = owner.Id, PermissionId = sitePermission.Id, IsGranted = false };
             setup.UserPermissions.Add(siteDeny);
