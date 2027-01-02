@@ -1,11 +1,14 @@
 using System.Net;
+using HttpMethod = System.Net.Http.HttpMethod;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using EraMesh.Deployment;
 using Hangfire;
 using Infrastructure.Shared.Persistence;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +20,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Modules.System.Bff;
+using Modules.System.Identity.Application.Abstractions;
+using Modules.System.Identity.Application.Services;
+using Modules.System.Identity.Domain.Entities;
 using Modules.System.Identity.Infrastructure.Persistence;
 using Modules.System.Identity.Infrastructure.Persistence.Contexts;
 using Modules.System.Identity.Migrations.PostgreSql;
@@ -93,6 +100,29 @@ public sealed partial class ProviderContractTests
                         await next(context);
                     });
                     app.RegisterApps(builder.Configuration);
+                    // Isolated fixture-only issuer for the actual Cookie handler
+                    // and atomic store. The existing two-host tests exercise OIDC.
+                    if (builder.Configuration.GetValue<bool>("Identity:Bff:TenantWorkspaceCookieBridge:AllowProductionPilot"))
+                    {
+                        app.MapGet("/__fixture/issue", async (HttpContext http, IdentityDbContext identity,
+                            IIdentityPrincipalFactory factory, IBffSessionAccessValidator validator) =>
+                        {
+                            var user = await identity.Users.IgnoreQueryFilters(["tenant"])
+                                .SingleAsync(x => x.UserName == "runtime-tenant-owner");
+                            var tenant = await identity.Tenants.SingleAsync(x => x.Id == user.TenantId);
+                            var principal = await factory.CreateAsync(user, IdentityLoginContext.Tenant, tenant, null);
+                            var snapshot = await validator.CaptureAsync(principal)
+                                ?? throw new InvalidOperationException("Fixture principal was not accepted.");
+                            var props = new AuthenticationProperties();
+                            props.Items[".bff.identity_stamp"] = snapshot.SecurityStamp;
+                            props.Items[".bff.identity_grants"] = snapshot.GrantsFingerprint;
+                            props.Items[".bff.login_context"] = "tenant";
+                            props.Items[".bff.tenant"] = tenant.Slug;
+                            props.Items[".bff.callback_uri"] = "https://" + tenant.Slug + ".runtime.example.test/signin-oidc";
+                            await http.SignInAsync(BffDefaults.CookieScheme, principal, props);
+                            return Results.NoContent();
+                        }).AllowAnonymous();
+                    }
                     return app;
                 }
                 catch
@@ -183,6 +213,94 @@ public sealed partial class ProviderContractTests
             await Assert.ThrowsAsync<InvalidOperationException>(BuildHostAsync);
             // The explicit deployment job, not the Web host, repairs clean absence.
             await DeploymentMigrationRunner.RunAsync(Config());
+
+            // The production opt-in must not silently enable the bridge.
+            const string enabled = "Identity:Bff:TenantWorkspaceCookieBridge:Enabled";
+            const string approval = "Identity:Bff:TenantWorkspaceCookieBridge:AllowProductionPilot";
+            values[enabled] = "true";
+            var unapproved = await Assert.ThrowsAsync<InvalidOperationException>(BuildHostAsync);
+            Assert.Contains("Production pilot approval", unapproved.Message);
+            values[approval] = "true";
+
+            var workspace = new Tenant(Guid.NewGuid(), null, "Runtime tenant", "runtime-tenant",
+                "runtime-tenant.runtime.example.test") { IsActive = true, CreatedAt = DateTime.UtcNow };
+            var owner = new User(Guid.NewGuid(), workspace.Id, "runtime-tenant-owner",
+                "tenant-owner@runtime.example.test", "Fixture", "Owner", UserType.Tenant)
+            {
+                IsActive = true, NormalizedUserName = "RUNTIME-TENANT-OWNER",
+                NormalizedEmail = "TENANT-OWNER@RUNTIME.EXAMPLE.TEST",
+                SecurityStamp = "fixture-runtime-stamp", PasswordHash = "fixture-only",
+                CreatedAt = DateTime.UtcNow
+            };
+            db.AddRange(workspace, owner);
+            await db.SaveChangesAsync();
+
+            await using (var app = await BuildHostAsync())
+            {
+                await app.StartAsync();
+                using var client = app.GetTestClient();
+                const string host = "runtime-tenant.runtime.example.test";
+                HttpRequestMessage Request(HttpMethod method, string path, string? cookie = null,
+                    string requestHost = host, bool trusted = true)
+                {
+                    var request = new HttpRequestMessage(method, "http://" + requestHost + path);
+                    request.Headers.Add("X-Fixture-Proxy-Peer", trusted ? "trusted" : "untrusted");
+                    request.Headers.Add("X-Forwarded-For", "203.0.113.10");
+                    request.Headers.Add("X-Forwarded-Proto", "https");
+                    if (cookie is not null) request.Headers.Add("Cookie", cookie);
+                    return request;
+                }
+
+                using var issueRequest = Request(HttpMethod.Get, "/__fixture/issue");
+                using var issued = await client.SendAsync(issueRequest);
+                Assert.Equal(HttpStatusCode.NoContent, issued.StatusCode);
+                var cookie = Assert.Single(issued.Headers.GetValues("Set-Cookie"),
+                    x => x.StartsWith(BffDefaults.CookieName + "=", StringComparison.Ordinal)).Split(';')[0];
+
+                using var sessionRequest = Request(HttpMethod.Get, "/bff/session", cookie);
+                using var session = await client.SendAsync(sessionRequest);
+                Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+
+                using var anonymousRequest = Request(HttpMethod.Get, "/api/tenant/workspace");
+                using var anonymous = await client.SendAsync(anonymousRequest);
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+                using var ownRequest = Request(HttpMethod.Get, "/api/tenant/workspace", cookie);
+                using var own = await client.SendAsync(ownRequest);
+                Assert.Equal(HttpStatusCode.OK, own.StatusCode);
+                using var body = JsonDocument.Parse(await own.Content.ReadAsStringAsync());
+                Assert.Equal(workspace.Id, body.RootElement.GetProperty("tenant").GetProperty("id").GetGuid());
+                Assert.True(own.Headers.CacheControl?.NoStore == true);
+
+                using var otherRequest = Request(HttpMethod.Get, "/api/tenant/workspace", cookie,
+                    "another.runtime.example.test");
+                using var other = await client.SendAsync(otherRequest);
+                Assert.Equal(HttpStatusCode.Forbidden, other.StatusCode);
+
+                using var spoofedScheme = Request(HttpMethod.Get, "/api/tenant/workspace", cookie, trusted: false);
+                using var spoofed = await client.SendAsync(spoofedScheme);
+                Assert.Equal(HttpStatusCode.Forbidden, spoofed.StatusCode);
+
+                using var bearerRequest = Request(HttpMethod.Get, "/api/tenant/workspace", cookie);
+                bearerRequest.Headers.Add("Authorization", "Bearer invalid-fixture-token");
+                using var bearer = await client.SendAsync(bearerRequest);
+                Assert.Equal(HttpStatusCode.Unauthorized, bearer.StatusCode);
+
+                using var csrfRequest = Request(HttpMethod.Put, "/api/tenant/workspace/business/profile", cookie);
+                csrfRequest.Headers.Add("Origin", "https://" + host);
+                csrfRequest.Headers.Add("Sec-Fetch-Site", "same-origin");
+                using var csrf = await client.SendAsync(csrfRequest);
+                Assert.Equal(HttpStatusCode.BadRequest, csrf.StatusCode);
+
+                owner.IsActive = false;
+                await db.SaveChangesAsync();
+                using var revokedRequest = Request(HttpMethod.Get, "/api/tenant/workspace", cookie);
+                using var revoked = await client.SendAsync(revokedRequest);
+                Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+                await app.StopAsync();
+            }
+            values[enabled] = "false";
+            values[approval] = "false";
 
             var future = new HistoryRow("20990101000000_RuntimeFixture", "11.0.1");
             await db.Database.ExecuteSqlRawAsync(db.GetService<IHistoryRepository>().GetInsertScript(future));
