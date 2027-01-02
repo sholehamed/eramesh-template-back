@@ -1,5 +1,4 @@
 using System.Net;
-using HttpMethod = System.Net.Http.HttpMethod;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;

@@ -38,7 +38,7 @@ public static class PublicWebsite
             .Select(t => new { t.PublicWebsitePublished }).SingleOrDefaultAsync(ct);
         if (website is null) return Results.NotFound(new WebsiteState("not_found"));
         var published = WebsiteContent.Read(website.PublicWebsitePublished);
-        return Results.Ok(published is null ? new WebsiteState("unpublished") : new WebsiteState("published", published));
+        return Results.Ok(published is null ? new WebsiteState("unpublished") : new WebsiteState("published", published.PublicProjection()));
     }
 
     public static string? WorkspaceSlug(HttpContext http, ProductConfiguration product)

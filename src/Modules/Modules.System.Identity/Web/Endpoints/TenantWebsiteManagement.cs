@@ -69,7 +69,16 @@ public static class TenantWebsiteManagement
                 if (row.RowVersion is null || !row.RowVersion.SequenceEqual(version)) return Results.Conflict();
                 switch (request.Action)
                 {
-                    case "save": row.PublicWebsiteDraft = content!.Serialize(); break;
+                    case "save":
+                        // Old editors omit Sections. Preserve an explicit composition
+                        // instead of accidentally revealing hidden contact/about fields.
+                        var prior = WebsiteContent.Read(row.PublicWebsiteDraft);
+                        var requested = content!;
+                        var updated = WebsiteContent.Validate(requested.Sections is null && prior?.Sections is not null
+                            ? requested with { Sections = prior.Sections } : requested);
+                        if (updated is null) return Results.BadRequest();
+                        row.PublicWebsiteDraft = updated.Serialize();
+                        break;
                     case "publish":
                         var draft = WebsiteContent.Read(row.PublicWebsiteDraft);
                         if (draft is null) return Results.BadRequest();
