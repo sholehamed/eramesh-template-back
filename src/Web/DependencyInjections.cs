@@ -136,17 +136,23 @@ namespace Server
             app.UseCors("Cors");
             app.UseMediaStorage(configuration);
 
-            // FR-12G pilot: BFF cookie is accepted ONLY on Tenant workspace
-            // APIs, and only with the exact host/session + CSRF security
-            // checks. Off by default; leave native bearer auth unchanged.
+            // FR-12G: exact Tenant workspace Cookie bridge remains off by
+            // default. Production requires a separate explicit pilot approval,
+            // not a change of environment or a fallback to native bearer auth.
             if (configuration.GetValue<bool>("Identity:Bff:TenantWorkspaceCookieBridge:Enabled"))
             {
-                if (!configuration.GetValue<bool>("Identity:Bff:Enabled") ||
-                    app.Environment.IsProduction())
+                if (!configuration.GetValue<bool>("Identity:Bff:Enabled"))
                     throw new InvalidOperationException(
-                        "Tenant workspace BFF Cookie pilot requires an enabled BFF " +
-                        "and is not approved for Production before browser certification.");
+                        "Tenant workspace BFF Cookie bridge requires an enabled BFF.");
 
+                if (app.Environment.IsProduction() &&
+                    !configuration.GetValue<bool>("Identity:Bff:TenantWorkspaceCookieBridge:AllowProductionPilot"))
+                    throw new InvalidOperationException(
+                        "Tenant workspace BFF Cookie bridge requires explicit Production pilot approval.");
+
+                // Production BFF registration and startup already require
+                // the reviewed relational atomic store, certificates, keyring
+                // and schema; neither this switch nor the bridge bypass them.
                 app.UseMiddleware<BffTenantWorkspaceCookieBridgeMiddleware>();
             }
 
